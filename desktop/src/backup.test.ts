@@ -1,0 +1,71 @@
+// writeBackup on real files. CI also runs this file under Electron's Node
+// (desktop.yml, electron-node), where the app's main process loads node:sqlite.
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { writeBackup } from "./backup";
+
+const GONE = "GONE-MEMBER-".repeat(300);
+
+describe("writeBackup", () => {
+  let dir: string;
+  let database: string;
+  let out: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "beer-mock-judge-backup-"));
+    database = path.join(dir, "data", "beer-mock-judge.db");
+    out = path.join(dir, "saved");
+    mkdirSync(path.dirname(database));
+    mkdirSync(out);
+    const db = new DatabaseSync(database);
+    // As the server's SQLite: no secure_delete, so deleted rows stay in the file's free space.
+    db.exec("PRAGMA secure_delete = OFF; CREATE TABLE member (name TEXT)");
+    db.prepare("INSERT INTO member VALUES (?), (?)").run("KEPT-MEMBER", GONE);
+    db.prepare("DELETE FROM member WHERE name = ?").run(GONE);
+    db.close();
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("copies the live rows without the deleted ones' bytes, which a file copy keeps", async () => {
+    expect(readFileSync(database).includes("GONE-MEMBER-")).toBe(true);
+    const target = path.join(out, "backup.db");
+    await writeBackup(database, target);
+    expect(readFileSync(target).includes("GONE-MEMBER-")).toBe(false);
+    const copy = new DatabaseSync(target, { readOnly: true });
+    expect(copy.prepare("SELECT name FROM member").all().map((row) => row.name)).toEqual(["KEPT-MEMBER"]);
+    copy.close();
+    // Nothing else is left beside the copy (no journal), and the database is as it was.
+    expect(readdirSync(out)).toEqual(["backup.db"]);
+    expect(readdirSync(path.dirname(database))).toEqual(["beer-mock-judge.db"]);
+  });
+
+  it.skipIf(process.platform === "win32")("makes the copy readable by its owner only", async () => {
+    const target = path.join(out, "backup.db");
+    await writeBackup(database, target);
+    expect(statSync(target).mode & 0o777).toBe(0o600);
+  });
+
+  it("never writes an existing file, and leaves it as it was", async () => {
+    const target = path.join(out, "backup.db");
+    writeFileSync(target, "someone's file");
+    await expect(writeBackup(database, target)).rejects.toMatchObject({ code: "EEXIST" });
+    expect(readFileSync(target, "utf8")).toBe("someone's file");
+  });
+
+  it("refuses the live database as its own target, which stays whole", async () => {
+    const before = readFileSync(database);
+    await expect(writeBackup(database, database)).rejects.toMatchObject({ code: "EEXIST" });
+    expect(readFileSync(database).equals(before)).toBe(true);
+  });
+
+  it("removes the file it made when the copy fails", async () => {
+    const notADatabase = path.join(dir, "data", "notes.txt");
+    writeFileSync(notADatabase, "not a database, but long enough to have a header-sized start ".repeat(4));
+    const target = path.join(out, "backup.db");
+    await expect(writeBackup(notADatabase, target)).rejects.toThrow();
+    expect(existsSync(target)).toBe(false);
+  });
+});

@@ -1,0 +1,76 @@
+// "백업 만들기…" (§5): a copy of the database only, made while the server is
+// stopped. `tls/` and the entry's `.backup-*` copies stay out by
+// construction. The decisions and the copy are here, free of Electron;
+// `main.ts` asks, stops, calls writeBackup and restarts.
+import { closeSync, openSync, rmSync } from "node:fs";
+
+/** The files SQLite leaves beside the database while a write is unfinished. */
+export function journalFiles(database: string): string[] {
+  return [`${database}-journal`, `${database}-wal`, `${database}-shm`];
+}
+
+/**
+ * Why a backup can't be made now, or null:
+ * - while sharing is on (#82): participants would be cut off;
+ * - when a journal is left beside the stopped database: a clean stop can
+ *   still leave one (a write cut at the entry's 10 s deadline leaves a hot
+ *   journal), and copying the database without it would copy a half-written
+ *   state. The next start rolls the journal back, so the shell restarts and
+ *   asks the user to try again.
+ */
+export function backupRefusal(state: { sharing: boolean; leftovers: readonly string[] }): string | null {
+  if (state.sharing) return "모임이 열려 있는 동안에는 백업할 수 없습니다. 모임을 닫은 뒤 다시 시도해 주세요.";
+  if (state.leftovers.length > 0) {
+    return "데이터베이스에 마무리되지 않은 쓰기가 남아 있어 지금은 백업하지 않았습니다. 서버를 다시 시작해 정리했으니, 잠시 뒤 다시 시도해 주세요.";
+  }
+  return null;
+}
+
+/** The suggested file name: `beer-mock-judge-backup-YYYYMMDD-HHMMSS.db`, in local time. */
+export function backupFileName(now: Date): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  const date = `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}`;
+  const time = `${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+  return `beer-mock-judge-backup-${date}-${time}.db`;
+}
+
+/** Shown once the copy is written: the file holds every member's data. */
+export const BACKUP_DONE_DETAIL =
+  "백업 파일에는 모든 회원의 계정(비밀번호 해시 포함)과 심사 기록이 들어 있습니다. 다른 사람에게 주지 말고 안전한 곳에 보관하세요. " +
+  "이 파일은 맥주 모의 심사가 관리하거나 삭제하지 않으며, 필요 없어지면 직접 삭제해야 합니다.";
+
+/** Asked before the backup stops the server: the window reloads, and nothing autosaves. */
+export const BACKUP_STOP_MESSAGE = "백업하는 동안 서버를 잠시 멈춥니다.";
+export const BACKUP_STOP_DETAIL = "이 창에서 저장하지 않은 입력(작성 중인 심사지 등)은 사라집니다. 먼저 저장한 뒤 백업해 주세요.";
+
+/** A backup never replaces a file, so an existing one is refused (writeBackup's O_EXCL). */
+export const BACKUP_EXISTS = "같은 이름의 파일이 이미 있습니다. 백업은 있는 파일을 덮어쓰지 않으니, 새 이름으로 다시 저장해 주세요.";
+
+/**
+ * Writes a copy of the stopped database to `target`:
+ * - with `VACUUM INTO`, which writes live pages only. A file copy would carry
+ *   deleted members' rows in free pages: the server's SQLite (Prisma's
+ *   engine) has no SECURE_DELETE, and nothing vacuums the live database;
+ * - into a file this call creates with O_EXCL, mode 0600 (owner only, outside
+ *   Windows), before SQLite writes into it. An existing file, the live
+ *   database itself included, fails with EEXIST and is never written;
+ * - from a read-only connection, so the database isn't touched.
+ * On any failure the file it created is removed and the error is thrown.
+ * `node:sqlite` is loaded here, not at start-up, so a build without it fails
+ * only the backup.
+ */
+export async function writeBackup(database: string, target: string): Promise<void> {
+  closeSync(openSync(target, "wx", 0o600));
+  try {
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(database, { readOnly: true });
+    try {
+      db.prepare("VACUUM INTO ?").run(target);
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    rmSync(target, { force: true });
+    throw error;
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "enabledPlugins": {
+    "pm-loop@claude-pm-loop": true
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "name": "beer-mock-judge-desktop",
+  "productName": "맥주 모의 심사",
+  "version": "0.1.0",
+  "private": true,
+  "description": "맥주 모의 심사 desktop app: runs the standalone server on this computer",
+  "author": "MagicaQuartet",
+  "license": "MIT",
+  "main": "build/main.js",
+  "scripts": {
+    "build": "tsx scripts/build-main.ts",
+    "dev": "tsx scripts/build-main.ts && electron .",
+    "dist": "tsx scripts/dist.ts",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@electron/fuses": "2.1.3",
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^24.19.5",
+    "electron": "45.8.0",
+    "electron-builder": "26.18.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^9.39.5",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^3.2.7"
+  }
+}

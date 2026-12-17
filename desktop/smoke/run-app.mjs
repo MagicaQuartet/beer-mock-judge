@@ -1,0 +1,110 @@
+// The in-app smoke (§13 items 1, 2, 6, 7, 8, 10 and 12), run in CI on each
+// runner against the packaged app; never on the developer's machine
+// (profile "Agent safety").
+//
+//   node smoke/run-app.mjs --app <packaged executable> --dir <absolute folder> [--timeout <s>]
+//
+// Starts the app with BEER_MOCK_JUDGE_SMOKE_DIR=<dir>, which keeps its data in
+// <dir>/BeerMockJudge and runs src/smoke.ts inside it: the window's origin and
+// isolation, a signup and its Secure cookie on http://127.0.0.1, a restart on
+// a new port keeping the session, blocked navigation and window.open, and the
+// server child's env, permission model and file limit. The app quits itself
+// and writes <dir>/smoke-report.json. This driver then checks the report,
+// that the app exited 0, and that no server it started is left running.
+// While it runs, a second launch on the same data must be turned away by the
+// single-instance lock (per userData) and quit by itself with 0, never
+// reaching main(). On a timeout it kills the app, or the second, by its PID.
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+function arg(name, fallback) {
+  const i = process.argv.indexOf(name);
+  if (i === -1 || !process.argv[i + 1]) {
+    if (fallback !== undefined) return fallback;
+    throw new Error(`missing ${name}`);
+  }
+  return process.argv[i + 1];
+}
+
+const app = path.resolve(arg("--app"));
+const dir = arg("--dir");
+const timeoutMs = Number(arg("--timeout", "360")) * 1000;
+if (!path.isAbsolute(dir)) throw new Error("--dir must be absolute");
+mkdirSync(dir, { recursive: true });
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Chromium's fatal messages reach stderr only with logging on.
+const env = { ...process.env, BEER_MOCK_JUDGE_SMOKE_DIR: dir, ELECTRON_ENABLE_LOGGING: "1", ELECTRON_ENABLE_STACK_DUMPING: "1" };
+/** Starts the app; resolves with how it exited, killing it by its PID after `ms`. */
+function launch(ms) {
+  const proc = spawn(app, [], { env, stdio: "inherit" });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    if (proc.pid) process.kill(proc.pid, "SIGKILL");
+  }, ms);
+  return new Promise((resolve) => {
+    proc.on("error", (error) => resolve({ error: error.message, timedOut }));
+    proc.on("exit", (code, signal) => resolve({ code, signal, timedOut }));
+  }).finally(() => clearTimeout(timer));
+}
+
+// main() writes the log's first line, and runs only once the app holds the
+// single-instance lock (main.ts), so the second launch waits for that line.
+const logFile = path.join(dir, "BeerMockJudge", "logs", "main.log");
+const LAUNCH_LINE = /맥주 모의 심사 \S+ 시작 \(Electron /;
+const launchLines = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter((line) => LAUNCH_LINE.test(line)).length : 0);
+let firstDone = false;
+const first = launch(timeoutMs).then((result) => {
+  firstDone = true;
+  return result;
+});
+const second = (async () => {
+  for (let waited = 0; launchLines() === 0 && !firstDone && waited < timeoutMs; waited += 250) await sleep(250);
+  if (launchLines() === 0) return { notLaunched: "the first launch never wrote its log line" };
+  const started = Date.now();
+  return { ...(await launch(60_000)), ms: Date.now() - started };
+})();
+const exit = await first;
+const secondExit = await second;
+const timedOut = exit.timedOut;
+
+let failures = 0;
+const check = (name, ok, detail) => {
+  if (!ok) failures++;
+  process.stdout.write(`${ok ? "PASS" : "FAIL"} ${name}${detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}\n`);
+};
+
+check("app exited on its own, with 0", !timedOut && exit.code === 0, exit);
+check(
+  "a second launch on the same data quit by itself with 0 (single-instance lock)",
+  secondExit.notLaunched === undefined && !secondExit.timedOut && secondExit.signal === null && secondExit.code === 0,
+  secondExit,
+);
+check("only the first launch reached main() (one launch line in the log)", launchLines() === 1, { launchLines: launchLines() });
+const reportFile = path.join(dir, "smoke-report.json");
+if (!existsSync(reportFile)) {
+  check("smoke-report.json written", false);
+} else {
+  const report = JSON.parse(readFileSync(reportFile, "utf8"));
+  process.stdout.write(`electron ${report.versions?.electron}, chrome ${report.versions?.chrome}, node ${report.versions?.node}, ${report.platform}-${report.arch}\n`);
+  for (const c of report.checks ?? []) check(`[app] ${c.name}`, c.ok === true, c.detail);
+  check("report has no failure", report.failure === null, report.failure ?? undefined);
+  check("report is ok", report.ok === true);
+  // Give a dying server a moment, then nothing the app started may be left.
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  const left = (report.serverPids ?? []).filter((pid) => typeof pid === "number" && alive(pid));
+  check("no server process left after quitting", (report.serverPids ?? []).length > 0 && left.length === 0, { serverPids: report.serverPids, left });
+}
+process.stdout.write(failures ? `in-app smoke FAILED (${failures})\n` : "in-app smoke passed\n");
+process.exitCode = failures ? 1 : 0;

@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+import { EXIT_CODES } from "@/lib/standalone/entry";
+import { PORT_TRIES } from "./constants";
+import { exitOutcome, type UnaskedExit } from "./exit-dialog";
+
+const LOG = "/Users/me/Library/Application Support/BeerMockJudge/logs/main.log";
+const ctx = { logPath: LOG, stderrTail: "", triedPorts: [20000], portTries: PORT_TRIES };
+const exit = (code: number | null, extra: Partial<UnaskedExit> = {}): UnaskedExit => ({ code, signal: null, killedByUs: false, beforeReady: true, ...extra });
+const dialog = (o: ReturnType<typeof exitOutcome>) => {
+  if (o.kind !== "dialog") throw new Error("expected a dialog");
+  return o;
+};
+/** A dialog's own lines, in order, when the server wrote nothing to stderr (the log line follows them). */
+const linesOf = (code: number) => {
+  const lines = dialog(exitOutcome(exit(code), ctx)).detail.split("\n");
+  expect(lines.slice(-2)).toEqual(["", `로그 파일: ${LOG}`]);
+  return lines.slice(0, -2);
+};
+
+describe("exitOutcome", () => {
+  it("matches the entry's exit codes", () => {
+    expect(EXIT_CODES).toMatchObject({ crash: 1, config: 20, database: 21, databaseBusy: 22, portInUse: 23, tls: 24, dataInBundle: 25 });
+  });
+
+  it("names the log file in every dialog", () => {
+    for (const code of [1, 20, 21, 22, 24, 25, 0, 9, null]) {
+      expect(dialog(exitOutcome(exit(code), ctx)).detail).toContain(`로그 파일: ${LOG}`);
+    }
+  });
+
+  it("shows the entry's own message", () => {
+    const d = dialog(exitOutcome(exit(21), { ...ctx, stderrTail: "업데이트 전 백업: /x/beer-mock-judge.db.backup-1.db" }));
+    expect(d.detail).toContain("업데이트 전 백업: /x/beer-mock-judge.db.backup-1.db");
+  });
+
+  it("20: a setup problem, asks for the log, no restart", () => {
+    expect(dialog(exitOutcome(exit(20), ctx))).toMatchObject({ message: "설정 문제로 서버를 시작하지 못했습니다. (오류 코드 20)", restart: false });
+    expect(linesOf(20)).toEqual(["앱의 버그일 수 있습니다. 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요."]);
+  });
+
+  // The shell picks the database path, so a database the entry finds in the bundle or the
+  // certificate folder, or can't resolve (EISDIR on a Windows RAM disk), is a problem to report:
+  // the entry's DATABASE_URL advice is for someone starting it by hand (#92).
+  it("21: the database, no restart; where it is or can't be resolved: send the log, leave the data folder, not the DATABASE_URL advice", () => {
+    expect(dialog(exitOutcome(exit(21), ctx))).toMatchObject({ message: "데이터베이스를 준비하지 못해 서버를 시작하지 않았습니다. (오류 코드 21)", restart: false });
+    expect(linesOf(21)).toEqual([
+      "아래 서버 메시지가 원인과, 남아 있다면 업데이트 전 백업 파일의 위치를 알려 줍니다.",
+      "메시지가 데이터베이스나 그 폴더가 서버 폴더 또는 인증서 폴더 안에 있다고 하거나, 실제 경로를 확인하지 못했다고 하면(RAM 디스크나 가상 디스크 등) 앱이 데이터를 두는 위치의 문제입니다. 메시지의 DATABASE_URL 안내는 따르지 말고, 데이터 폴더는 그대로 둔 채 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.",
+    ]);
+  });
+
+  it("22: another program holds the data file; try again", () => {
+    expect(dialog(exitOutcome(exit(22), ctx))).toMatchObject({
+      restart: true,
+      message: expect.stringContaining("다른 프로그램이나 이미 실행 중인 맥주 모의 심사가 데이터 파일을 쓰고 있습니다"),
+    });
+  });
+
+  it("23: the next port while tries are left, then a dialog naming the ports and IPv6", () => {
+    expect(exitOutcome(exit(23), { ...ctx, triedPorts: [20000] })).toEqual({ kind: "next-port" });
+    expect(exitOutcome(exit(23), { ...ctx, triedPorts: Array.from({ length: PORT_TRIES - 1 }, (_, i) => 20000 + i) })).toEqual({ kind: "next-port" });
+    const tried = Array.from({ length: PORT_TRIES }, (_, i) => 20000 + i);
+    const d = dialog(exitOutcome(exit(23), { ...ctx, triedPorts: tried }));
+    expect(d.message).toContain("20000, 20001");
+    expect(d.message).toContain("20009");
+    expect(d.detail).toContain("IPv6");
+  });
+
+  it("24: the certificate folder, or a key, PEM file or link in the app's served files, with the reinstall advice; never deleting the data folder; retried with TLS, never without", () => {
+    expect(dialog(exitOutcome(exit(24), ctx))).toMatchObject({
+      message: "HTTPS 인증서 폴더나 앱의 서버 파일(키, 인증서, 링크)에 문제가 있어 서버를 시작하지 못했습니다. (오류 코드 24)",
+      restart: true,
+    });
+    const lines = linesOf(24);
+    expect(lines).toEqual([
+      "아래 서버 메시지가 인증서 폴더(tls)나 그 위 폴더를 가리키면, 그 폴더나 링크의 소유자·권한을 고치거나 메시지가 알려 주는 잠금 파일을 지운 뒤 다시 시도해 주세요.",
+      "메시지가 앱의 서버 파일(public, static 등)에 든 키, 인증서(PEM) 파일이나 링크를 가리키면 설치된 앱 파일이 바뀐 것입니다. 앱을 삭제한 뒤 새로 설치해 주세요(덮어쓰지 마세요).",
+      "회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/폴더를 (지워|삭제)/);
+  });
+
+  // 25's remedy must not delete: reinstalling the app first would delete the files it names (#92,
+  // one exit code, one kind of remedy).
+  it("25: a data file in the app's server files: move it and the files named after it out of the app and certificate folders; never delete it, nor reinstall first; send the log", () => {
+    expect(dialog(exitOutcome(exit(25), ctx))).toMatchObject({
+      message: "앱의 서버 파일 안에서 데이터 파일이 발견되어 서버를 시작하지 않았습니다. (오류 코드 25)",
+      restart: true,
+    });
+    const lines = linesOf(25);
+    expect(lines).toEqual([
+      "아래 서버 메시지가 가리키는 파일과, 그 옆에서 이름이 그 파일 이름으로 시작하는 파일(-journal, -wal, -shm 등)을 모두 앱 폴더와 인증서 폴더(tls) 밖의 다른 폴더로 옮긴 뒤 다시 시작해 주세요.",
+      "그 파일들은 지우지 마세요. 회원 정보와 심사 기록이 든 데이터베이스나 그 백업일 수 있습니다.",
+      "앱을 먼저 삭제하거나 다시 설치하지 마세요. 그러면 그 파일들도 함께 지워집니다.",
+      "메시지가 파일이나 폴더를 확인하지 못했다고 하면, 지우지 말고 읽을 수 있게 권한을 고친 뒤 다시 시작해 주세요.",
+      "그 파일이 왜 그곳에 있는지 모르겠다면 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.",
+    ]);
+    // No line advises a deletion or a reinstall except as a "don't".
+    for (const line of lines) {
+      if (/지우|삭제|설치/.test(line)) expect(line, line).toMatch(/마세요|지우지 말고|지워집니다/);
+    }
+  });
+
+  it("a crash, a signal or an unasked 0 may restart; a SIGKILL nobody here sent names security software", () => {
+    for (const e of [exit(1, { beforeReady: false }), exit(null, { signal: "SIGSEGV" }), exit(0), exit(9)]) {
+      expect(dialog(exitOutcome(e, ctx)).restart).toBe(true);
+    }
+    expect(dialog(exitOutcome(exit(null, { signal: "SIGKILL" }), ctx)).detail).toContain("보안 프로그램");
+    expect(dialog(exitOutcome(exit(null, { signal: "SIGKILL", killedByUs: true }), ctx)).detail).not.toContain("보안 프로그램");
+    expect(dialog(exitOutcome(exit(1, { beforeReady: false }), ctx)).message).toContain("예기치 않게");
+    expect(dialog(exitOutcome(exit(1), ctx)).message).toContain("시작하는 중");
+  });
+
+  it("a spawn or protocol error: reinstall, no restart", () => {
+    expect(dialog(exitOutcome(exit(null, { spawnError: "ENOENT" }), ctx))).toMatchObject({ restart: false, detail: expect.stringContaining("ENOENT") });
+    expect(dialog(exitOutcome(exit(0, { protocolError: "ready line: local" }), ctx))).toMatchObject({ restart: false });
+  });
+});

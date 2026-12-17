@@ -1,0 +1,367 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id               String            @id @default(cuid())
+  /// Stored lowercase (normalised on sign-up and login).
+  username         String            @unique
+  passwordHash     String
+  adultAttestedAt  DateTime
+  createdAt        DateTime          @default(now())
+  sessions         Session[]
+  participations   Participant[]
+  /// Shared rows: Room.headUserId is SetNull (not Cascade) so other judges keep the room.
+  headedRooms      Room[]            @relation("RoomHead")
+  /// Imported history (#36); private to this user and deleted with the account.
+  archivedSessions ArchivedSession[]
+}
+
+model Session {
+  /// sha256(token) as hex; the raw token lives only in the user's cookie.
+  id        String   @id
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// BJCP 2021 style reference: numbers and names only (no descriptions; see
+/// .claude/pm/knowledge/domain/bjcp-licensing.md). Seeded from
+/// src/lib/styles/bjcp2021.ts by prisma/seed.ts.
+model Style {
+  id             String  @id // e.g. "21A"
+  categoryNumber Int
+  categoryName   String
+  name           String
+  sortOrder      Int
+  entries        Entry[]
+}
+
+/// A judging room = one flight. Statuses are plain strings, typed in
+/// src/lib/rooms/status.ts; text caps are enforced in zod, not here.
+/// Rules (guards, visibility, account deletion): .claude/pm/knowledge/invariants/rooms.md
+model Room {
+  id           String        @id @default(cuid())
+  title        String
+  /// LOBBY | JUDGING | CLOSED | TERMINATED
+  status       String        @default("LOBBY")
+  /// null once the head deletes their account (shown as "탈퇴한 사용자").
+  headUserId   String?
+  head         User?         @relation("RoomHead", fields: [headUserId], references: [id], onDelete: SetNull)
+  /// Plaintext by design (decision D4); null = invites off.
+  inviteCode   String?       @unique
+  /// Fixed at start: exactly one participant.
+  isSolo       Boolean       @default(false)
+  /// Bumped by every visible mutation; polled by RoomPoller.
+  version      Int           @default(0)
+  startedAt    DateTime?
+  terminatedAt DateTime?
+  /// Set by closeRoom (JUDGING → CLOSED), together with every entry's place.
+  closedAt     DateTime?
+  createdAt    DateTime      @default(now())
+  participants Participant[]
+  entries      Entry[]
+
+  @@index([headUserId])
+}
+
+model Participant {
+  id        String          @id @default(cuid())
+  roomId    String
+  room      Room            @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// HEAD | JUDGE (the authoritative head is Room.headUserId)
+  role      String          @default("JUDGE")
+  joinedAt  DateTime        @default(now())
+  /// The participant's sheets; they go with the participation (account deletion).
+  sheets    Scoresheet[]
+  /// Critiques this participant wrote (#43); they go with the participation too.
+  critiques SheetCritique[]
+
+  @@unique([roomId, userId])
+  @@index([userId])
+}
+
+model Entry {
+  id               String       @id @default(cuid())
+  roomId           String
+  room             Room         @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  /// 1..n, contiguous within the room.
+  position         Int
+  label            String
+  notes            String?
+  styleId          String
+  style            Style        @relation(fields: [styleId], references: [id], onDelete: Restrict)
+  /// PENDING | JUDGING | REVEALED | FINALIZED
+  status           String       @default("PENDING")
+  /// Set by maybeReveal when every participant has submitted.
+  revealedAt       DateTime?
+  /// Set when the entry is finalized (solo: on submit, D3).
+  finalizedAt      DateTime?
+  /// The head's consensus (finalizeEntry): 13..50 (D9); null in solo rooms (D3).
+  consensusScore   Int?
+  /// The head's consensus summary (<=500 code points, cleanUserText). In a CLOSED
+  /// room it is kept after the head's account is deleted (D7), like the title,
+  /// labels and notes; terminating a room clears it (and consensusScore).
+  consensusSummary String?
+  /// 1..n, set by closeRoom. Visible only through canViewEntryResults.
+  place            Int?
+  createdAt        DateTime     @default(now())
+  sheets           Scoresheet[]
+
+  @@unique([roomId, position])
+  @@unique([roomId, place])
+  @@index([styleId])
+}
+
+/// One judge's sheet for one entry. Live content; revisions hold the history.
+/// Section maxima, total and descriptor allowlist: src/lib/judging/. Visibility
+/// (blind until every participant has submitted): src/lib/rooms/visibility.ts.
+model Scoresheet {
+  id                String               @id @default(cuid())
+  entryId           String
+  entry             Entry                @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  participantId     String
+  participant       Participant          @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  /// Section scores are null while a draft leaves them blank (never a stand-in 0); submit requires all five.
+  aromaScore        Int?
+  aromaComment      String               @default("")
+  appearanceScore   Int?
+  appearanceComment String               @default("")
+  flavorScore       Int?
+  flavorComment     String               @default("")
+  mouthfeelScore    Int?
+  mouthfeelComment  String               @default("")
+  overallScore      Int?
+  overallComment    String               @default("")
+  /// Comma-joined keys from OUR allowlist (src/lib/judging/guide.ts).
+  descriptors       String               @default("")
+  /// Computed on the server only (scoreTotal).
+  total             Int                  @default(0)
+  /// null = draft.
+  submittedAt       DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  revisions         ScoresheetRevision[]
+  /// Post-judging critiques of this sheet (#43); they go with the sheet.
+  critiques         SheetCritique[]
+
+  @@unique([entryId, participantId])
+  @@index([participantId])
+}
+
+/// Immutable full snapshot (D2). Revision 1 = the blind submission; later
+/// revisions are edits after the reveal.
+model ScoresheetRevision {
+  id                String     @id @default(cuid())
+  scoresheetId      String
+  scoresheet        Scoresheet @relation(fields: [scoresheetId], references: [id], onDelete: Cascade)
+  revision          Int
+  aromaScore        Int
+  aromaComment      String
+  appearanceScore   Int
+  appearanceComment String
+  flavorScore       Int
+  flavorComment     String
+  mouthfeelScore    Int
+  mouthfeelComment  String
+  overallScore      Int
+  overallComment    String
+  descriptors       String
+  total             Int
+  createdAt         DateTime   @default(now())
+
+  @@unique([scoresheetId, revision])
+}
+
+/// One participant's critique of a submitted sheet against the style guideline
+/// (#43): post-judging practice that never changes scores, consensus or places.
+/// Written only by saveCritique (room JUDGING or CLOSED, entry FINALIZED); read
+/// through getRoomView (canViewCritiques), and counted on the viewer's own sheet
+/// by getMyHistory (src/lib/rooms/history.ts) under the same gate (#47); deleted
+/// when the room is terminated (clearCritiques). Notes are cleaned with
+/// cleanUserText and capped in code points in zod (src/lib/judging/critique.ts),
+/// not here. The history export (v2, #47) carries what each participant could
+/// see (ArchivedCritique).
+model SheetCritique {
+  id             String      @id @default(cuid())
+  sheetId        String
+  sheet          Scoresheet  @relation(fields: [sheetId], references: [id], onDelete: Cascade)
+  /// The author's Participant row, in the sheet's room (enforced by the action).
+  authorId       String
+  author         Participant @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  aromaNote      String      @default("")
+  appearanceNote String      @default("")
+  flavorNote     String      @default("")
+  mouthfeelNote  String      @default("")
+  overallNote    String      @default("")
+  generalNote    String      @default("")
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  @@unique([sheetId, authorId])
+  @@index([authorId])
+}
+
+/// This server's identity in history export files (#36). A singleton row
+/// (id = 1), seeded with a random id by the migration; getInstanceId upserts
+/// it if it is ever missing. A copy of the database file shares it.
+model InstanceMeta {
+  id         Int    @id @default(1)
+  instanceId String
+}
+
+/// One imported past session (#36): a snapshot of a CLOSED or TERMINATED room
+/// as the exporter could see it on another server. Private to `userId`; never
+/// linked to any room, user or style here. Rules: rooms.md "/history exception".
+model ArchivedSession {
+  id               String          @id @default(uuid())
+  userId           String
+  user             User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// The dedupe key, per importing user: (sourceInstanceId, sourceRoomId).
+  sourceInstanceId String
+  sourceRoomId     String
+  title            String
+  /// CLOSED | TERMINATED
+  status           String
+  isSolo           Boolean
+  /// A display name only (a username on the source server, or "탈퇴한 사용자").
+  headName         String
+  /// The username in the file's `exporter` (may differ from this user's).
+  exporterUsername String
+  /// When the room finished on the source server (closed or terminated).
+  closedAt         DateTime?
+  /// When the source server read this session's critiques (#47): the export's
+  /// exportedAt for a live CLOSED room, carried as is through re-exports, null
+  /// for a TERMINATED session or a v1 file. A newer one refreshes the critiques.
+  critiquesAsOf    DateTime?
+  /// This session's bytes in a file as archiveSession re-exports it, with every
+  /// sheet's critiques empty (#47 byte bound): the whole session is exportBytes
+  /// plus each sheet's critiqueBytes − 2. Written with the rows and moved by a
+  /// refresh; null only for a session imported before the sizes were stored
+  /// (before PR #49), which a refresh measures and stores when it writes (one
+  /// already over the bound is skipped). Sizes of the current file version: a
+  /// format change must re-measure it and critiqueBytes.
+  exportBytes      Int?
+  importedAt       DateTime        @default(now())
+  entries          ArchivedEntry[]
+
+  @@unique([userId, sourceInstanceId, sourceRoomId])
+}
+
+model ArchivedEntry {
+  id               String          @id @default(uuid())
+  sessionId        String
+  session          ArchivedSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  position         Int
+  label            String
+  notes            String?
+  /// Plain strings, no FK to Style: the importing server may not have it seeded.
+  styleId          String
+  styleName        String
+  /// PENDING | JUDGING | REVEALED | FINALIZED, as on the source server.
+  status           String
+  consensusScore   Int?
+  consensusSummary String?
+  place            Int?
+  sheets           ArchivedSheet[]
+
+  @@unique([sessionId, position])
+}
+
+model ArchivedSheet {
+  id                String             @id @default(uuid())
+  entryId           String
+  entry             ArchivedEntry      @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  /// The sheet's order within its entry, as exported (the exporter's own first, then join order).
+  ordinal           Int
+  /// A display name only, never linked to an account.
+  author            String
+  /// The exporter's own sheet (at most one per entry); /history lists these.
+  isMine            Boolean
+  aromaScore        Int?
+  aromaComment      String
+  appearanceScore   Int?
+  appearanceComment String
+  flavorScore       Int?
+  flavorComment     String
+  mouthfeelScore    Int?
+  mouthfeelComment  String
+  overallScore      Int?
+  overallComment    String
+  descriptors       String
+  total             Int
+  submittedAt       DateTime?
+  /// Copied from the file; not @updatedAt (archives are never edited).
+  updatedAt         DateTime
+  /// The /history order key: submittedAt, or updatedAt for a draft.
+  sortAt            DateTime
+  /// The bytes of this sheet's critiques array as archiveSession re-exports it
+  /// (#47 byte bound); 2 is "[]", a sheet with none.
+  critiqueBytes     Int                @default(2)
+  revisions         ArchivedRevision[]
+  critiques         ArchivedCritique[]
+
+  @@index([entryId])
+}
+
+model ArchivedRevision {
+  id                String        @id @default(uuid())
+  sheetId           String
+  sheet             ArchivedSheet @relation(fields: [sheetId], references: [id], onDelete: Cascade)
+  revision          Int
+  aromaScore        Int
+  aromaComment      String
+  appearanceScore   Int
+  appearanceComment String
+  flavorScore       Int
+  flavorComment     String
+  mouthfeelScore    Int
+  mouthfeelComment  String
+  overallScore      Int
+  overallComment    String
+  descriptors       String
+  total             Int
+  createdAt         DateTime
+
+  @@unique([sheetId, revision])
+}
+
+/// A critique of an archived sheet (#47), as the exporter could see it. Written
+/// by the import, and replaced only by a newer file of the same session
+/// (storeHistoryImport's critique refresh); never edited by a user.
+model ArchivedCritique {
+  id             String        @id @default(uuid())
+  sheetId        String
+  sheet          ArchivedSheet @relation(fields: [sheetId], references: [id], onDelete: Cascade)
+  /// The session's exporter's own first (`isMine`), then the file's order (join
+  /// order); a refresh keeps it, with `isMine` recomputed.
+  ordinal        Int
+  /// A display name only, never linked to an account.
+  author         String
+  /// Written by the session's (first) exporter, `exporterUsername`.
+  isMine         Boolean
+  aromaNote      String
+  appearanceNote String
+  flavorNote     String
+  mouthfeelNote  String
+  overallNote    String
+  generalNote    String
+  /// When its author last saved it, copied from the file; not @updatedAt.
+  updatedAt      DateTime
+
+  @@unique([sheetId, ordinal])
+}
