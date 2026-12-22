@@ -1,34 +1,63 @@
-// The in-app smoke (§13 items 1, 2, 6, 7, 8, 10 and 12), run in CI on each
-// runner against the packaged app; never on the developer's machine
-// (profile "Agent safety").
+// The in-app smoke (§13; #112, #123), run in CI on each runner against the
+// packaged app; never on the developer's machine (profile "Agent safety").
+// desktop/smoke/README.md describes every driver and how each check fails
+// closed.
 //
 //   node smoke/run-app.mjs --app <packaged executable> --dir <absolute folder> [--timeout <s>]
+//                          [--profile <absolute folder>] [--lang <code>] [--refusal-dir <absolute folder>]
 //
 // Starts the app with BEER_MOCK_JUDGE_SMOKE_DIR=<dir>, which keeps its data in
-// <dir>/BeerMockJudge and runs src/smoke.ts inside it: the window's origin and
-// isolation, a signup and its Secure cookie on http://127.0.0.1 (written in
-// session-data/, with the cookie files of an earlier version, which this
-// driver plants first, removed), a restart on a new port keeping the session
-// with the history cleared, blocked navigation and window.open (other
-// loopback addresses included), renderer crashes (reloaded, then given up
-// on, then brought back by the menu's 다시 불러오기), a server killed on a
-// page and started again from its dialog onto that page, SQLite's temporary
-// folder, the Time Machine exclusions (macOS), the log's home folder as ~,
-// the server child's env, permission model and file limit, and the backup's
-// protected folders and copy. The app quits itself and writes
+// <dir>/BeerMockJudge and runs src/smoke.ts inside it. Its checks, in order:
+// the splash before the first ready line; the server child's env, permission
+// model, file limit and (Windows) temporary folder; the window's origin and
+// isolation; a signup and its Secure cookie on http://127.0.0.1, written in
+// session-data/ (the cookie files of an earlier version, which this driver
+// plants first, removed); the invite link's 링크 복사 in a new room (a real
+// click, the clipboard read back, the permission asked for by name); a
+// restart on a new port keeping the session with the history cleared; blocked
+// navigation and window.open (other loopback addresses included); renderer
+// crashes (reloaded, then given up on, then brought back by the menu's
+// 다시 불러오기); a server killed on a page and started again from its
+// dialog onto that page; exit 22 from the database locked across a restart,
+// its dialog and log line, and its 다시 시작 reaching ready only once the lock
+// is released; on macOS a paused server (SIGSTOP): the splash's hint, the slow
+// start's question, the slow stop's question answered 강제 종료, then a clean
+// start; SQLite's temporary folder; the Time Machine exclusions (macOS); the
+// log's home folder as ~ (the log must lie under the home folder) and no
+// VACUUM error in any start's summary; the backup's protected folders and
+// copy; this driver's second launch while the first was starting; and, with
+// --lang, no spellcheck dictionary download. The app quits itself and writes
 // <dir>/smoke-report.json. This driver then checks the report, that the app
 // exited 0, that the install folder the app protects from backups is the one
 // it launched (the .app on macOS, the executable's folder on Windows), and
 // that no server it started is left running.
-// While it runs, a second launch on the same data must be turned away by the
-// single-instance lock (per userData) and quit by itself with 0, never
-// reaching main(). Before all that, a launch with BEER_MOCK_JUDGE_SMOKE_DIR
-// set to the folder above the real app folder (which would make the smoke's
-// folder the real one) must be refused: exit SMOKE_DIR_REFUSED_EXIT, with the
-// real folder left as it was (src/smoke-dir.ts). On a timeout it kills the
-// app, or the second, by its PID.
+//
+// While it runs, a second launch on the same data, started as soon as the
+// first wrote its first log line (while its server starts), must be turned
+// away by the single-instance lock (per userData) and quit by itself with 0,
+// never reaching main(). Before all that, a launch with
+// BEER_MOCK_JUDGE_SMOKE_DIR set to the folder above the real app folder (which
+// would make the smoke's folder the real one) must be refused: exit
+// SMOKE_DIR_REFUSED_EXIT, with the real folder left as it was
+// (src/smoke-dir.ts). On a timeout it kills the app, or the second, by its PID.
+//
+// --profile (Windows): a simulated account folder, e.g. one whose name has
+// Hangul and a space. Every launch gets USERPROFILE, LOCALAPPDATA, APPDATA,
+// TEMP and TMP inside it, and runs a copy of the app's folder at
+// <profile>\AppData\Local\Programs\beer-mock-judge-desktop, where the
+// per-user installer puts it. Give a --dir inside it too, so the log lies
+// under the home folder.
+//
+// --lang <code>: launches with Chromium's --lang=<code>, whose locale picks
+// the spellcheck dictionary a session queues (Windows downloads a missing one).
+//
+// --refusal-dir: after the main run, one more launch on a fresh smoke folder
+// there, with a file that isn't a database planted as the database and a plan
+// naming exit 21 (`SMOKE_PLAN_FILE`). The app must show exit 21's dialog and
+// log line, answer 종료, quit by itself with 0, and leave the file byte for
+// byte, with no backup or journal beside it.
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -45,10 +74,40 @@ function arg(name, fallback) {
   return process.argv[i + 1];
 }
 
-const app = path.resolve(arg("--app"));
+/** An absolute folder argument in the platform's form (on Windows, with \ only), or null when it isn't given. */
+function folderArg(name) {
+  const value = arg(name, "");
+  if (value === "") return null;
+  if (!path.isAbsolute(value)) throw new Error(`${name} must be absolute`);
+  return path.resolve(value);
+}
+
+let app = path.resolve(arg("--app"));
 const dir = arg("--dir");
 const timeoutMs = Number(arg("--timeout", "360")) * 1000;
+const profile = folderArg("--profile");
+const lang = arg("--lang", "");
+const refusalDir = folderArg("--refusal-dir");
 if (!path.isAbsolute(dir)) throw new Error("--dir must be absolute");
+if (lang !== "" && !/^[a-z]{2,3}(-[A-Z]{2})?$/.test(lang)) throw new Error("--lang must be a locale such as ko or en-US");
+const appArgs = lang === "" ? [] : [`--lang=${lang}`];
+
+/** Every launch's environment: this driver's, or the simulated account's (--profile). */
+let launchEnv = { ...process.env };
+if (profile !== null) {
+  if (process.platform !== "win32") throw new Error("--profile is for Windows");
+  const local = path.join(profile, "AppData", "Local");
+  const roaming = path.join(profile, "AppData", "Roaming");
+  const temp = path.join(local, "Temp");
+  for (const folder of [local, roaming, temp]) mkdirSync(folder, { recursive: true });
+  launchEnv = { ...launchEnv, USERPROFILE: profile, LOCALAPPDATA: local, APPDATA: roaming, TEMP: temp, TMP: temp };
+  // Where the per-user installer puts the app (a copy: the packaged folder stays as built).
+  const installed = path.join(local, "Programs", "beer-mock-judge-desktop");
+  rmSync(installed, { recursive: true, force: true });
+  cpSync(path.dirname(app), installed, { recursive: true });
+  app = path.join(installed, path.basename(app));
+  process.stdout.write(`profile ${profile}\napp ${app}\n`);
+}
 mkdirSync(dir, { recursive: true });
 
 const alive = (pid) => {
@@ -62,10 +121,10 @@ const alive = (pid) => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Chromium's fatal messages reach stderr only with logging on.
-const envWith = (smokeDir) => ({ ...process.env, BEER_MOCK_JUDGE_SMOKE_DIR: smokeDir, ELECTRON_ENABLE_LOGGING: "1", ELECTRON_ENABLE_STACK_DUMPING: "1" });
+const envWith = (smokeDir) => ({ ...launchEnv, BEER_MOCK_JUDGE_SMOKE_DIR: smokeDir, ELECTRON_ENABLE_LOGGING: "1", ELECTRON_ENABLE_STACK_DUMPING: "1" });
 /** Starts the app with `smokeDir`; resolves with how it exited, killing it by its PID after `ms`. */
 function launch(ms, smokeDir = dir) {
-  const proc = spawn(app, [], { env: envWith(smokeDir), stdio: "inherit" });
+  const proc = spawn(app, appArgs, { env: envWith(smokeDir), stdio: "inherit" });
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -77,13 +136,33 @@ function launch(ms, smokeDir = dir) {
   }).finally(() => clearTimeout(timer));
 }
 
-// The real app folder as the app computes it (paths.ts userDataFolder), and
-// the smoke folder that would make the smoke's folder that one.
+let failures = 0;
+const check = (name, ok, detail) => {
+  if (!ok) failures++;
+  process.stdout.write(`${ok ? "PASS" : "FAIL"} ${name}${detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}\n`);
+};
+
+/** The app's report in `smokeDir`, its checks printed as `[label]` lines; null when it wrote none. */
+function readReport(smokeDir, label) {
+  const reportFile = path.join(smokeDir, "smoke-report.json");
+  if (!existsSync(reportFile)) {
+    check(`${label}: smoke-report.json written`, false);
+    return null;
+  }
+  const report = JSON.parse(readFileSync(reportFile, "utf8"));
+  for (const c of report.checks ?? []) check(`[${label}] ${c.name}`, c.ok === true, c.detail);
+  check(`${label}: report has no failure`, report.failure === null, report.failure ?? undefined);
+  check(`${label}: report is ok`, report.ok === true);
+  return report;
+}
+
+// The real app folder as the app computes it (paths.ts userDataFolder), from the environment the
+// app gets, and the smoke folder that would make the smoke's folder that one.
 const appData =
   process.platform === "darwin"
     ? path.join(os.homedir(), "Library", "Application Support")
-    : (process.env.APPDATA ?? process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"));
-const realUserData = lib.userDataFolder(process.platform, process.env, appData);
+    : (launchEnv.APPDATA ?? launchEnv.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"));
+const realUserData = lib.userDataFolder(process.platform, launchEnv, appData);
 const realParent = path.dirname(realUserData);
 /** Every entry under the real app folder with its size and modification time, or null when it doesn't exist. */
 const realSnapshot = () =>
@@ -100,8 +179,9 @@ const reportBefore = existsSync(path.join(realParent, "smoke-report.json"));
 const refused = await launch(60_000, realParent);
 const realAfter = realSnapshot();
 
-// main() writes the log's first line, and runs only once the app holds the
-// single-instance lock (main.ts), so the second launch waits for that line.
+// main() writes the log's first line, and runs only once the app holds the single-instance lock
+// (main.ts), then goes on without a break to start its server: the second launch goes as soon as
+// that line is there, to reach the first app while its server starts.
 const logFile = path.join(dir, "BeerMockJudge", "logs", "main.log");
 const LAUNCH_LINE = /맥주 모의 심사 \S+ 시작 \(Electron /;
 const launchLines = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter((line) => LAUNCH_LINE.test(line)).length : 0);
@@ -119,7 +199,7 @@ const first = launch(timeoutMs).then((result) => {
   return result;
 });
 const second = (async () => {
-  for (let waited = 0; launchLines() === 0 && !firstDone && waited < timeoutMs; waited += 250) await sleep(250);
+  for (let waited = 0; launchLines() === 0 && !firstDone && waited < timeoutMs; waited += 50) await sleep(50);
   if (launchLines() === 0) return { notLaunched: "the first launch never wrote its log line" };
   const started = Date.now();
   return { ...(await launch(60_000)), ms: Date.now() - started };
@@ -127,12 +207,6 @@ const second = (async () => {
 const exit = await first;
 const secondExit = await second;
 const timedOut = exit.timedOut;
-
-let failures = 0;
-const check = (name, ok, detail) => {
-  if (!ok) failures++;
-  process.stdout.write(`${ok ? "PASS" : "FAIL"} ${name}${detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}\n`);
-};
 
 check(
   `a smoke folder that is the real app folder's parent (${realParent}) is refused: exit ${lib.SMOKE_DIR_REFUSED_EXIT}`,
@@ -151,13 +225,9 @@ check(
   secondExit,
 );
 check("only the first launch reached main() (one launch line in the log)", launchLines() === 1, { launchLines: launchLines() });
-const reportFile = path.join(dir, "smoke-report.json");
-if (!existsSync(reportFile)) {
-  check("smoke-report.json written", false);
-} else {
-  const report = JSON.parse(readFileSync(reportFile, "utf8"));
+const report = readReport(dir, "app");
+if (report !== null) {
   process.stdout.write(`electron ${report.versions?.electron}, chrome ${report.versions?.chrome}, node ${report.versions?.node}, ${report.platform}-${report.arch}\n`);
-  for (const c of report.checks ?? []) check(`[app] ${c.name}`, c.ok === true, c.detail);
   // The folder main.ts protects first (backup-target.ts installFolder), from the app's own
   // process.execPath, against the executable this driver launched.
   const launchedInstall = process.platform === "darwin" ? path.resolve(app, "..", "..", "..") : path.dirname(app);
@@ -174,12 +244,27 @@ if (!existsSync(reportFile)) {
     typeof report.protectedFolders?.[0] === "string" && sameFolder(report.protectedFolders[0], launchedInstall),
     { layout: report.layout, protectedFolders: report.protectedFolders },
   );
-  check("report has no failure", report.failure === null, report.failure ?? undefined);
-  check("report is ok", report.ok === true);
   // Give a dying server a moment, then nothing the app started may be left.
-  await new Promise((resolve) => setTimeout(resolve, 2000));
+  await sleep(2000);
   const left = (report.serverPids ?? []).filter((pid) => typeof pid === "number" && alive(pid));
   check("no server process left after quitting", (report.serverPids ?? []).length > 0 && left.length === 0, { serverPids: report.serverPids, left });
 }
+
+// Exit 21 shown live: a file that isn't a database where the database goes, and the plan that
+// names it, so the app expects exactly that failure (src/smoke.ts).
+if (refusalDir !== null) {
+  rmSync(refusalDir, { recursive: true, force: true });
+  const paths = lib.appPaths(path.join(refusalDir, "BeerMockJudge"));
+  mkdirSync(paths.data, { recursive: true });
+  const planted = Buffer.from("이 파일은 데이터베이스가 아닙니다 (desktop/smoke/run-app.mjs)\n".repeat(128), "utf8");
+  writeFileSync(paths.database, planted);
+  writeFileSync(path.join(refusalDir, lib.SMOKE_PLAN_FILE), `${JSON.stringify({ serverFailure: 21 })}\n`);
+  const refusal = await launch(180_000, refusalDir);
+  check("with a file that isn't a database as the database, the app quit by itself with 0 (exit 21's dialog answered 종료)", !refusal.timedOut && refusal.signal === null && refusal.code === 0, refusal);
+  readReport(refusalDir, "exit 21");
+  const beside = readdirSync(paths.data).filter((name) => name !== path.basename(paths.database) && name !== path.basename(paths.sqliteTemp));
+  check("the planted file is left byte for byte, with no backup or journal beside it", readFileSync(paths.database).equals(planted) && beside.length === 0, { besideIt: beside });
+}
+
 process.stdout.write(failures ? `in-app smoke FAILED (${failures})\n` : "in-app smoke passed\n");
 process.exitCode = failures ? 1 : 0;

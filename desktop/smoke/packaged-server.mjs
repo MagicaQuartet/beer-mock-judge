@@ -1,23 +1,31 @@
-// The packaged-server smoke (§10 (b), §13 items 3, 4, 5 and 11), run in CI on
-// each runner after `npm run dist`; never on the developer's machine with an
-// Electron binary (profile "Agent safety").
+// The packaged-server smoke (§10 (b), §13 items 3, 4, 5 and 11; #123), run in
+// CI on each runner after `npm run dist`; never on the developer's machine
+// with an Electron binary (profile "Agent safety"). desktop/smoke/README.md
+// describes every driver.
 //
 //   node smoke/packaged-server.mjs --exec <binary> --server <Resources/server> --port <n>
 //
 // It forks the bundle the way the app does (build/smoke-lib.js: the app's own
 // env builder, Node flags and fork options, D2/D2a) with the packaged
 // Electron binary in RUN_AS_NODE mode as `--exec`, in a data folder whose path
-// holds Hangul and a space, and checks: the ready line; `/` and `/styles` on
-// `local`; a pinned HTTPS GET on PORT with the ready line's fingerprint; an
-// empty reply to plain HTTP on PORT; a response under way finishing across an
-// IPC stop that exits 0; a second start reusing the certificate; exits 20, 23
-// and 24 reaching the parent; and no ERR_ACCESS_DENIED from Next writing into
-// the bundle under --permission. Prints one PASS/FAIL line per check and exits
-// 1 on any failure.
+// holds Hangul and a space (under the account's real %LOCALAPPDATA% on
+// Windows, where the app keeps its data), and checks: the ready line; `/` and
+// `/styles` on `local`; a pinned HTTPS GET on PORT with the ready line's
+// fingerprint; an empty reply to plain HTTP on PORT; the TLS folder's and
+// key's modes (macOS) or ACL by SID (Windows, against a control folder that
+// grants Everyone); a response under way finishing across an IPC stop that
+// exits 0; a second start reusing the certificate; exits 20, 21 (a file that
+// isn't a database as the database, left byte for byte as it was), 22 (this
+// driver holds the database's lock), 23 and 24 reaching the parent; on
+// Windows, a start from a copy of the bundle whose files in public/ and
+// .next/static/ are WOF-compressed (reparse points, as OneDrive's can be),
+// which must not exit 24; and no ERR_ACCESS_DENIED from Next writing into the
+// bundle under --permission. Prints one PASS/FAIL line per check and exits 1
+// on any failure.
 import { fork, spawnSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import * as fs from "node:fs";
-import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { createRequire } from "node:module";
@@ -36,7 +44,11 @@ function arg(name) {
 const exec = path.resolve(arg("exec"));
 const serverDir = path.resolve(arg("server"));
 const port = Number(arg("port"));
-const root = path.join(realpathSync.native(os.tmpdir()), `맥주 모의 심사 smoke ${process.pid}`);
+const win32 = process.platform === "win32";
+// On Windows the app's data folder is under %LOCALAPPDATA%, whose inherited ACL is the TLS key's
+// only protection (no owner or ancestor check there): the folders here sit beside it, not on the
+// runner's work drive.
+const root = path.join(realpathSync.native(win32 ? process.env.LOCALAPPDATA : os.tmpdir()), `맥주 모의 심사 smoke ${process.pid}`);
 
 let failures = 0;
 function check(name, ok, detail) {
@@ -51,11 +63,11 @@ function setup(name) {
   return paths;
 }
 
-/** Forks the entry as the app does; resolves when it exits. */
-function start(paths, extraEnv = {}) {
+/** Forks the entry of `bundle` (the packaged server) as the app does; resolves when it exits. */
+function start(paths, extraEnv = {}, bundle = serverDir) {
   const env = { ...lib.buildServerEnv({ platform: process.platform, parentEnv: process.env, paths, port }), ...extraEnv };
-  const child = fork(path.join(serverDir, "server-entry.js"), [], {
-    ...lib.serverForkOptions({ env, execArgv: lib.serverExecArgv(paths), serverDir }),
+  const child = fork(path.join(bundle, "server-entry.js"), [], {
+    ...lib.serverForkOptions({ env, execArgv: lib.serverExecArgv(paths), serverDir: bundle }),
     execPath: exec,
   });
   const run = { child, stdout: [], stderr: [], ready: null, exited: null };
@@ -163,6 +175,118 @@ async function stopAndWait(run, what) {
   return exit;
 }
 
+/**
+ * The SDDL of each of `targets` and the account's SID, from PowerShell's Get-Acl (Windows): by SID,
+ * never by account name, which Windows localizes. The paths go in through the environment, one
+ * variable each (no JSON: Windows PowerShell's ConvertFrom-Json hands an array on as one object),
+ * and only ASCII comes back, so no console code page is involved. A Get-Acl error stops the script.
+ */
+function sddlOf(targets) {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "'USER ' + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+    `for ($i = 0; $i -lt ${targets.length}; $i++) { 'SDDL ' + $i + ' ' + (Get-Acl -LiteralPath ([Environment]::GetEnvironmentVariable('SMOKE_ACL_' + $i))).Sddl }`,
+  ].join("; ");
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    env: { ...process.env, ...Object.fromEntries(targets.map((target, i) => [`SMOKE_ACL_${i}`, target])) },
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  const lines = (result.stdout ?? "").split(/\r?\n/);
+  const user = lines.find((line) => line.startsWith("USER "))?.slice(5).trim() ?? null;
+  const sddl = targets.map((_, i) => lines.find((line) => line.startsWith(`SDDL ${i} `))?.slice(`SDDL ${i} `.length).trim() ?? null);
+  return { status: result.status, user, sddl, stderr: (result.stderr ?? "").slice(-1000) };
+}
+
+/**
+ * Windows: only SYSTEM, the Administrators group and the account itself may be in the TLS folder's
+ * and the key's ACL, as %LOCALAPPDATA% gives them (no Everyone, Users, Authenticated Users, Guests
+ * or Interactive). The control: a folder beside them granted Everyone must be flagged, or the
+ * check sees nothing.
+ */
+function aclCheck(paths) {
+  const control = path.join(root, "acl-control");
+  mkdirSync(control, { recursive: true });
+  const granted = spawnSync("icacls.exe", [control, "/grant", "*S-1-1-0:(OI)(CI)R"], { encoding: "utf8", timeout: 60_000 });
+  const targets = [paths.tls, path.join(paths.tls, "key.pem"), control];
+  const { status, user, sddl, stderr } = sddlOf(targets);
+  const problems = sddl.map((text) => (text === null || user === null ? ["no SDDL read"] : lib.daclProblems(text, user)));
+  check("Windows: tls/ and key.pem under %LOCALAPPDATA% let in only SYSTEM, Administrators and the account (by SID)", status === 0 && problems[0].length === 0 && problems[1].length === 0, {
+    user,
+    tls: sddl[0],
+    key: sddl[1],
+    problems: problems.slice(0, 2),
+    stderr,
+  });
+  check(
+    "Windows ACL control: a folder granted Everyone (icacls) is flagged",
+    granted.status === 0 && status === 0 && problems[2].some((problem) => problem.startsWith("allows WD")),
+    { icacls: granted.status, control: sddl[2], problems: problems[2] },
+  );
+}
+
+/**
+ * The `count` largest scripts and style sheets under `dir` of at least `min` bytes: text WOF can
+ * compress (a font already compressed may be left as it was), and big enough that NTFS doesn't
+ * keep it in its file record.
+ */
+function largestFiles(dir, count, min) {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.(js|css)$/.test(entry.name))
+    .map((entry) => path.join(entry.parentPath, entry.name))
+    .map((file) => ({ file, size: statSync(file).size }))
+    .filter(({ size }) => size >= min)
+    .sort((a, b) => b.size - a.size)
+    .slice(0, count)
+    .map(({ file }) => file);
+}
+
+/**
+ * Windows: OneDrive's files on demand and WOF compression (`compact /exe`, what CompactOS uses)
+ * make files reparse points, which libuv can list as links. A copy of the bundle gets
+ * WOF-compressed files in public/ and .next/static/ (the folders the entry checks for keys and
+ * links before Next serves them), confirmed as reparse points first (the control), and a start
+ * from it must be ready, not exit 24, and serve those files unchanged. The packaged bundle itself
+ * stays as built.
+ */
+async function wofCheck() {
+  const copy = path.join(root, "wof-server");
+  cpSync(serverDir, copy, { recursive: true });
+  const publicFile = path.join(copy, "public", "wof-check.txt");
+  mkdirSync(path.dirname(publicFile), { recursive: true });
+  const publicText = "WOF-compressed by desktop/smoke/packaged-server.mjs (#123)\n".repeat(2048);
+  writeFileSync(publicFile, publicText);
+  const statics = largestFiles(path.join(copy, ".next", "static"), 3, 16 * 1024);
+  const files = [publicFile, ...statics];
+  const compacted = spawnSync("compact.exe", ["/c", "/exe:xpress4k", ...files], { encoding: "utf8", timeout: 120_000 });
+  const reparse = files.map((file) => {
+    const query = spawnSync("fsutil.exe", ["reparsepoint", "query", file], { encoding: "utf8", timeout: 60_000 });
+    // 0x80000017 is IO_REPARSE_TAG_WOF.
+    return { file: path.relative(copy, file), status: query.status, wof: /0x80000017/i.test(query.stdout ?? "") };
+  });
+  check("WOF: compact /exe:xpress4k made the copy's files in public/ and .next/static/ reparse points (fsutil)", compacted.status === 0 && statics.length > 0 && reparse.every((r) => r.status === 0 && r.wof), {
+    compact: compacted.status,
+    reparse,
+  });
+  const run = start(setup("wof"), {}, copy);
+  const ready = await awaitReady(run, "WOF start");
+  check("a start from the bundle with WOF-compressed files in public/ and .next/static/ is ready (no exit 24)", ready?.kind === "ready", ready ?? output(run));
+  if (ready?.kind !== "ready") return;
+  const { local } = ready.ready;
+  const servedPublic = await get(`${local}/wof-check.txt`);
+  const staticFile = statics[0];
+  const staticUrl = `${local}/_next/static/${path.relative(path.join(copy, ".next", "static"), staticFile).split(path.sep).join("/")}`;
+  const servedStatic = await get(staticUrl);
+  check(
+    "the WOF-compressed files are served as they were",
+    servedPublic.status === 200 && servedPublic.body === publicText && servedStatic.status === 200 && servedStatic.body === readFileSync(staticFile, "utf8"),
+    { public: servedPublic.status ?? servedPublic.error, static: servedStatic.status ?? servedStatic.error },
+  );
+  const exit = await stopAndWait(run, "WOF stop");
+  check("the WOF start's stop exits 0", exit.code === 0, exit);
+  noAccessDenied(run, "WOF start");
+}
+
 function noAccessDenied(run, what) {
   const text = run.stderr.join("");
   check(`${what}: nothing under --permission was denied (no ERR_ACCESS_DENIED)`, !text.includes("ERR_ACCESS_DENIED"), text.slice(-2000));
@@ -200,9 +324,11 @@ async function main() {
 
   const dataFiles = statSync(paths.database, { throwIfNoEntry: false });
   check("database created under the Hangul path", Boolean(dataFiles?.isFile()), paths.database);
-  if (process.platform !== "win32") {
+  if (!win32) {
     check("tls folder is 0700", (statSync(paths.tls).mode & 0o777) === 0o700, (statSync(paths.tls).mode & 0o777).toString(8));
     check("key.pem is 0600", (statSync(path.join(paths.tls, "key.pem")).mode & 0o777) === 0o600);
+  } else {
+    aclCheck(paths);
   }
 
   // 2. A response already under way when the stop is asked finishes, and the stop exits 0.
@@ -239,6 +365,44 @@ async function main() {
   const tlsRefused = start(blocked);
   const exit24 = await withTimeout(tlsRefused.exit, 60_000, "exit 24");
   check("a file in place of the TLS folder exits 24", exit24.code === 24, { exit: exit24, stderr: tlsRefused.stderr.join("").slice(-500) });
+
+  // 5. Exit 21: a file that isn't a database where the database goes. The entry refuses it and
+  //    leaves it as it was: byte for byte, with no pre-migration backup or journal beside it.
+  const notDatabase = setup("exit21");
+  const planted = Buffer.from("이 파일은 데이터베이스가 아닙니다 (desktop/smoke/packaged-server.mjs)\n".repeat(128), "utf8");
+  writeFileSync(notDatabase.database, planted);
+  const refused21 = start(notDatabase);
+  const exit21 = await withTimeout(refused21.exit, 120_000, "exit 21");
+  const beside21 = readdirSync(notDatabase.data).filter((name) => name !== path.basename(notDatabase.database) && name !== path.basename(notDatabase.sqliteTemp));
+  check(
+    "a file that isn't a database as the database exits 21, and is left byte for byte, with nothing beside it",
+    exit21.code === 21 && readFileSync(notDatabase.database).equals(planted) && beside21.length === 0,
+    { exit: exit21, besideIt: beside21, stderr: refused21.stderr.join("").slice(-500) },
+  );
+
+  // 6. Exit 22: another connection holds the first start's database (BEGIN EXCLUSIVE, this Node's
+  //    node:sqlite), released on every path.
+  const { DatabaseSync } = await import("node:sqlite");
+  const holder = new DatabaseSync(paths.database);
+  let exit22 = null;
+  let lockedOut = null;
+  try {
+    holder.exec("PRAGMA busy_timeout = 10000");
+    holder.exec("BEGIN EXCLUSIVE");
+    lockedOut = start(paths);
+    exit22 = await withTimeout(lockedOut.exit, 120_000, "exit 22");
+  } finally {
+    try {
+      holder.exec("ROLLBACK");
+    } catch {
+      // Closing ends the transaction anyway.
+    }
+    holder.close();
+  }
+  check("the database locked by another connection (BEGIN EXCLUSIVE) exits 22", exit22?.code === 22, { exit: exit22, stderr: lockedOut?.stderr.join("").slice(-500) });
+
+  // 7. Windows: WOF-compressed files in the served folders (OneDrive-style reparse points).
+  if (win32) await wofCheck();
 
   const digest = createHash("sha256").update(readFileSync(path.join(serverDir, "server-entry.js"))).digest("hex").slice(0, 16);
   process.stdout.write(`server-entry.js sha256 ${digest}…\n`);
