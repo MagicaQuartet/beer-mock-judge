@@ -1,18 +1,20 @@
-// The CI smoke run of the packaged app (§13; desktop/smoke/README.md). Only
-// active when BEER_MOCK_JUDGE_SMOKE_DIR names an absolute folder (smoke-dir.ts,
-// which refuses the real app folder and anything inside it before anything is
-// written): the app then keeps all its files in `<dir>/BeerMockJudge` instead
-// of the user's folder,
-// opens no external URL (it records them), answers its own dialogs with
-// "종료", and, once the server is ready, runs the checks below in its real
-// window and writes `<dir>/smoke-report.json` before quitting the normal way.
+// The CI smoke run of the packaged app (§13), driven by
+// desktop/smoke/run-app.mjs. Only active when BEER_MOCK_JUDGE_SMOKE_DIR names
+// an absolute folder (smoke-dir.ts refuses the real app folder and anything
+// inside it before anything is written): the app then keeps all its files in
+// `<dir>/BeerMockJudge` instead of the user's folder, opens no external URL
+// (it records them), answers its own dialogs with "종료", and, once the
+// server is ready, runs the checks below in its real window and writes
+// `<dir>/smoke-report.json` before quitting the normal way.
 //
 // It gives nothing a local program couldn't already do: the RunAsNode fuse is
 // on (D2), so this binary runs any script as Node anyway.
 import { fork } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { BrowserWindow, session } from "electron";
+import { BACKUP_WORK_PREFIX, writeBackup } from "./backup";
+import type { BackupTargets, InstallLayout } from "./backup-target";
 import type { AppPaths } from "./paths";
 import type { Ready } from "./ready";
 import { buildServerEnv, MACOS_CHILD_VARIABLES, serverExecArgv, serverForkOptions, WINDOWS_SPAWN_VARIABLES } from "./server-env";
@@ -59,6 +61,8 @@ export function startSmoke(options: {
   window: BrowserWindow;
   paths: AppPaths;
   serverDir: string;
+  /** main.ts's own backup check and the layout it was built from (backup-target.ts). */
+  backup: { layout: InstallLayout; targets: BackupTargets };
   restart(): Promise<void>;
   quit(): void;
   allowedOrigin(): string | null;
@@ -81,7 +85,24 @@ export function startSmoke(options: {
     const ok = failure === null && checks.length > 0 && checks.every((c) => c.ok);
     writeFileSync(
       path.join(dir, "smoke-report.json"),
-      `${JSON.stringify({ ok, failure, checks, readies, serverPids, external, stopExit, versions: process.versions, platform: process.platform, arch: process.arch }, null, 2)}\n`,
+      `${JSON.stringify(
+        {
+          ok,
+          failure,
+          checks,
+          readies,
+          serverPids,
+          external,
+          stopExit,
+          layout: options.backup.layout,
+          protectedFolders: options.backup.targets.folders,
+          versions: process.versions,
+          platform: process.platform,
+          arch: process.arch,
+        },
+        null,
+        2,
+      )}\n`,
     );
   };
   const nextReady = () => new Promise<Ready>((resolve) => waiters.push(resolve));
@@ -171,6 +192,62 @@ export function startSmoke(options: {
     await js(`location.href = "file:///"; true`).catch(() => undefined);
     await delay(1000);
     check("file: navigation is denied, not opened", window.webContents.getURL() === before && !external.some((u) => u.startsWith("file:")));
+
+    // 6. Where a backup may go: main.ts's own check (backup-target.ts) on the packaged layout,
+    //    which the driver also compares with the executable it launched.
+    const { layout, targets } = options.backup;
+    const install = targets.folders[0];
+    const same = (a: string, b: string) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+    const packaged =
+      process.platform === "darwin"
+        ? install.endsWith(".app") &&
+          same(layout.execPath, path.join(install, "Contents", "MacOS", path.basename(layout.execPath))) &&
+          same(layout.resourcesPath, path.join(install, "Contents", "Resources"))
+        : same(install, path.dirname(layout.execPath)) && same(layout.resourcesPath, path.join(install, "resources"));
+    check(
+      "the install folder is the packaged .app (macOS) or the executable's folder (Windows), with resources and the server inside",
+      packaged && same(layout.serverDir, path.join(layout.resourcesPath, "server")),
+      { layout, folders: targets.folders },
+    );
+    const protectedTargets: Array<[string, string]> = [
+      ["the install folder", path.join(install, "b.db")],
+      ["the resources folder", path.join(layout.resourcesPath, "b.db")],
+      ["the server's served .next/static", path.join(layout.serverDir, ".next", "static", "b.db")],
+      ["userData", path.join(paths.userData, "b.db")],
+      ["the data folder", path.join(paths.data, "b.db")],
+    ];
+    for (const [where, target] of protectedTargets) {
+      const refusal = targets.refusal(target);
+      check(`a backup in ${where} is refused as inside a protected folder`, refusal?.overlap.kind === "inside", { target, overlap: refusal?.overlap ?? null });
+    }
+    const free = path.join(dir, "b.db");
+    const freeRefusal = targets.refusal(free);
+    check("a backup in the smoke folder passes", freeRefusal === null, { target: free, overlap: freeRefusal?.overlap ?? null });
+
+    // 7. writeBackup in this app's Node: node:sqlite, and the copy written through the file it
+    //    reserved (on Windows, that file's fstat and lstat identities must agree).
+    const { DatabaseSync } = await import("node:sqlite");
+    const source = path.join(dir, "backup-source.db");
+    const seed = new DatabaseSync(source);
+    seed.exec("CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('smoke')");
+    seed.close();
+    const copy = path.join(dir, "backup-copy.db");
+    let backupError: string | null = null;
+    let rows: unknown[] = [];
+    try {
+      await writeBackup(source, copy, paths.userData);
+      const read = new DatabaseSync(copy, { readOnly: true });
+      rows = read.prepare("SELECT v FROM t").all().map((row) => row.v);
+      read.close();
+    } catch (error) {
+      backupError = error instanceof Error ? error.message : String(error);
+    }
+    const leftover = readdirSync(paths.userData).filter((name) => name.startsWith(BACKUP_WORK_PREFIX));
+    check("writeBackup copies through the file it reserved and leaves no work folder", backupError === null && rows.length === 1 && rows[0] === "smoke" && leftover.length === 0, {
+      error: backupError,
+      rows,
+      leftover,
+    });
 
     check("server child is running", options.pid() !== undefined);
   }

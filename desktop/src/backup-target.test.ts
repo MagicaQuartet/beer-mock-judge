@@ -1,11 +1,11 @@
 // Where a backup may go (#111): the protected folders per OS, the refusal and
-// its copy, the cloud-sync warning and the done message.
+// its copy, the cloud-sync check, its confirmation and the done message.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { backupDoneDetail } from "./backup";
-import { BACKUP_TARGET_REFUSED, backupTargetRefusal, cloudSyncFor, cloudSyncService, installFolder, type InstallLayout, protectedFolders } from "./backup-target";
+import { backupDoneDetail, CLOUD_PROCEED, cloudSyncConfirm } from "./backup";
+import { BACKUP_TARGET_REFUSED, backupTargetRefusal, backupTargets, cloudSyncFor, cloudSyncService, installFolder, type InstallLayout, protectedFolders, runningLayout } from "./backup-target";
 import { type IdentityFs, insideByText, nodeIdentityFs } from "./folder-check";
 
 const MAC: InstallLayout = {
@@ -104,12 +104,27 @@ describe("backupTargetRefusal", () => {
             `고른 폴더가 맥주 모의 심사의 설치 폴더나 앱 데이터 폴더 안에 있습니다(${named}). ` +
             "설치 폴더 안의 파일은 앱을 업데이트하거나 다시 설치할 때 지워지고, 앱 데이터 폴더 안의 사본은 원본과 같은 곳에 있어 원본과 함께 잃을 수 있습니다. " +
             "다운로드 폴더처럼 앱 밖의 폴더를 골라 다시 백업해 주세요.",
+          overlap: { kind: "inside", root: named },
         });
         expect(backupTargetRefusal(p.join(root, "sub", "backup.db"), roots, fs, p), root).not.toBeNull();
       }
       expect(backupTargetRefusal(p.join(elsewhere, "backup.db"), roots, fs, p)).toBeNull();
     }
     expect(BACKUP_TARGET_REFUSED).toBe("백업 파일을 이 폴더에 저장할 수 없습니다.");
+  });
+
+  it("backupTargets: the running app's layout from its process and paths, checked against its protected folders", () => {
+    // As main.ts passes them: `process` and AppPaths carry more than the layout reads.
+    const proc = { platform: "win32" as const, execPath: WIN.execPath, resourcesPath: WIN.resourcesPath, pid: 1 };
+    const paths = { userData: WIN.userData, database: WIN.database, log: `${WIN.userData}\\logs\\main.log` };
+    const layout = runningLayout(proc, WIN.serverDir, paths);
+    expect(layout).toEqual(WIN);
+    const fs = existing([...protectedFolders(WIN, path.win32), "C:\\Users\\김\\Downloads"], path.win32);
+    const targets = backupTargets(layout, fs, path.win32);
+    expect(targets.folders).toEqual(protectedFolders(WIN, path.win32));
+    expect(targets.refusal(`${WIN.userData}\\data\\b.db`)?.overlap).toEqual({ kind: "inside", root: WIN.userData });
+    expect(targets.refusal(`${WIN.serverDir}\\b.db`)?.overlap).toEqual({ kind: "inside", root: "C:\\Users\\김\\AppData\\Local\\Programs\\BeerMockJudge" });
+    expect(targets.refusal("C:\\Users\\김\\Downloads\\b.db")).toBeNull();
   });
 
   it("refuses, saying it couldn't check, when the chosen folder can't be resolved", () => {
@@ -120,6 +135,7 @@ describe("backupTargetRefusal", () => {
       detail:
         "고른 폴더가 맥주 모의 심사의 설치 폴더나 앱 데이터 폴더와 겹치는지 확인하지 못했습니다(ENOENT: /Users/me/Gone). " +
         "다운로드 폴더처럼 다른 폴더를 골라 다시 백업해 주세요.",
+      overlap: { kind: "unchecked", path: "/Users/me/Gone", code: "ENOENT" },
     });
   });
 
@@ -212,15 +228,35 @@ describe("cloudSyncService", () => {
   });
 });
 
+describe("cloudSyncConfirm", () => {
+  it("asks before anything is written, says to save elsewhere since members are told their data stays here, and defaults to cancel", () => {
+    expect(cloudSyncConfirm("OneDrive")).toEqual({
+      type: "warning",
+      message: "고른 폴더가 OneDrive 동기화 폴더로 보입니다.",
+      detail:
+        "백업 파일에는 모든 회원의 계정(비밀번호 해시 포함)과 심사 기록이 들어 있습니다. 이 폴더에 저장하면 이 파일이 이 컴퓨터를 떠나 OneDrive에 올라갑니다. " +
+        "회원에게는 정보가 이 컴퓨터에만 저장된다고 안내되어 있으니 동기화되지 않는 폴더(예: 다운로드 폴더)에 저장하세요.",
+      buttons: ["취소", "그래도 저장"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    // Only the second button writes; the default and Esc answer is the first.
+    expect(CLOUD_PROCEED).toBe(1);
+  });
+});
+
 describe("backupDoneDetail", () => {
-  it("for a synced folder: every member's data, leaving this computer for the service, and how to take it back", () => {
+  it("for a synced folder: every member's data, leaving this computer for the service, to move it, and to remove what was uploaded", () => {
     expect(backupDoneDetail("OneDrive")).toBe(
       [
         "저장한 폴더가 OneDrive 동기화 폴더로 보입니다. 백업 파일에는 모든 회원의 계정(비밀번호 해시 포함)과 심사 기록이 들어 있습니다. 이 파일도 이 컴퓨터를 떠나 OneDrive에 올라갑니다.",
-        "원하지 않으면 바로 동기화되지 않는 폴더(예: 다운로드 폴더)로 옮기세요. 이미 올라간 사본은 OneDrive의 휴지통이나 버전 기록에 남을 수 있습니다.",
+        "회원에게는 정보가 이 컴퓨터에만 저장된다고 안내되어 있으니 바로 동기화되지 않는 폴더(예: 다운로드 폴더)로 옮기세요. " +
+          "옮긴 뒤에는 OneDrive의 휴지통과 이전 버전에 남은 사본도 지우세요. 지울 수 없는 사본은 OneDrive의 보관 기간 동안 남습니다.",
         "다른 사람에게 주지 말고 안전한 곳에 보관하세요. 이 파일은 맥주 모의 심사가 관리하거나 삭제하지 않으며, 필요 없어지면 직접 삭제해야 합니다.",
       ].join("\n\n"),
     );
+    // Never leaves keeping the upload to the operator's wish, and gives no fixed number of days.
+    expect(backupDoneDetail("OneDrive")).not.toMatch(/원하지 않으면|[0-9]+일/);
   });
 
   it("otherwise never says the copy stays on this computer: a synced folder takes it along", () => {

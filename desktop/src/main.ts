@@ -20,8 +20,20 @@ import * as fs from "node:fs";
 import Module from "node:module";
 import path from "node:path";
 import { app, BrowserWindow, dialog, Menu, type MessageBoxOptions, session, shell, type WebContents } from "electron";
-import { BACKUP_EXISTS, BACKUP_STOP_DETAIL, BACKUP_STOP_MESSAGE, backupDoneDetail, backupFileName, backupRefusal, journalFiles, writeBackup } from "./backup";
-import { backupTargetRefusal, cloudSyncFor, protectedFolders } from "./backup-target";
+import {
+  BACKUP_EXISTS,
+  BACKUP_STOP_DETAIL,
+  BACKUP_STOP_MESSAGE,
+  backupDoneDetail,
+  backupFileName,
+  backupRefusal,
+  CLOUD_PROCEED,
+  cloudSyncConfirm,
+  journalFiles,
+  removeBackupWork,
+  writeBackup,
+} from "./backup";
+import { backupTargets, cloudSyncFor, runningLayout } from "./backup-target";
 import { KILL_AFTER_MS, PORT_TRIES, SLOW_PROMPT_MS, SLOW_START_HINT_MS } from "./constants";
 import { exitOutcome, NO_REGISTER_HOOKS } from "./exit-dialog";
 import { nodeIdentityFs } from "./folder-check";
@@ -69,6 +81,12 @@ const chromiumLicenses =
   process.platform === "darwin"
     ? path.join(process.resourcesPath, "LICENSES.chromium.html")
     : path.join(path.dirname(process.execPath), "LICENSES.chromium.html");
+// Where a backup may not go (#111): never in the install, resources, server or
+// app data folders, nor below them. An update or reinstall deletes what is in
+// the first three, and a copy in the last sits beside the data it should
+// outlive. The in-app smoke checks this same one on the packaged app.
+const backupLayout = runningLayout(process, serverDir, paths);
+const backupCheck = backupTargets(backupLayout, nodeIdentityFs);
 
 const log = createRotatingLog(paths.log, fs);
 function event(text: string): void {
@@ -289,14 +307,15 @@ async function backupOnce(): Promise<void> {
   const chosen = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, saveOptions) : await dialog.showSaveDialog(saveOptions);
   if (chosen.canceled || !chosen.filePath) return;
   const target = path.resolve(chosen.filePath);
-  // Never in the install, resources, server or app data folders, nor below
-  // them: an update or reinstall deletes what is in the first three, and a
-  // copy in the last sits beside the data it should outlive (#111).
-  const refusal = targetRefusal(target);
+  const refusal = backupCheck.refusal(target);
   if (refusal) {
     await messageBox({ type: "warning", title: APP_NAME, message: refusal.message, detail: refusal.detail, buttons: ["확인"] });
     return;
   }
+  // Before anything is written or stopped: a synced folder would upload every
+  // member's data, which /privacy says stays on this computer (#111).
+  const service = cloudSyncFor(target, nodeIdentityFs);
+  if (service !== null && (await messageBox({ title: APP_NAME, ...cloudSyncConfirm(service) })) !== CLOUD_PROCEED) return;
   // Before stopping; writeBackup's O_EXCL refuses it again in any case.
   if (existsSync(target)) {
     await messageBox({ type: "warning", title: APP_NAME, message: BACKUP_EXISTS, buttons: ["확인"] });
@@ -309,7 +328,7 @@ async function backupOnce(): Promise<void> {
   const leftovers = journalFiles(paths.database).filter((file) => existsSync(file));
   const afterStop = backupRefusal({ sharing: false, leftovers });
   // Checked again after the stop: a folder can be replaced while the dialog and the stop wait.
-  const lateRefusal = afterStop ? null : targetRefusal(target);
+  const lateRefusal = afterStop ? null : backupCheck.refusal(target);
   if (afterStop) {
     message = afterStop;
   } else if (lateRefusal) {
@@ -320,7 +339,7 @@ async function backupOnce(): Promise<void> {
     message = "아직 데이터베이스가 없습니다.";
   } else {
     try {
-      await writeBackup(paths.database, target);
+      await writeBackup(paths.database, target, paths.userData);
       const cloud = cloudSyncFor(target, nodeIdentityFs);
       message = "백업 파일을 저장했습니다.";
       detail = backupDoneDetail(cloud);
@@ -335,19 +354,6 @@ async function backupOnce(): Promise<void> {
   }
   if (quitState === "running") startServer();
   await messageBox({ type, title: APP_NAME, message, detail, buttons: ["확인"] });
-}
-
-/** Why `target` can't take the backup (backup-target.ts), or null. */
-function targetRefusal(target: string): ReturnType<typeof backupTargetRefusal> {
-  const folders = protectedFolders({
-    platform: process.platform,
-    execPath: process.execPath,
-    resourcesPath: process.resourcesPath,
-    serverDir,
-    userData: paths.userData,
-    database: paths.database,
-  });
-  return backupTargetRefusal(target, folders, nodeIdentityFs);
 }
 
 async function about(): Promise<void> {
@@ -420,6 +426,8 @@ function excludeFromTimeMachine(folder: string): void {
 async function main(): Promise<void> {
   await app.whenReady();
   prepareFolders(paths, fs, process.platform);
+  // A backup cut short leaves a full copy in the app folder (writeBackup).
+  removeBackupWork(paths.userData);
   excludeFromTimeMachine(paths.tls);
   event(`맥주 모의 심사 ${app.getVersion()} 시작 (Electron ${process.versions.electron}, Node.js ${process.versions.node})`);
 
@@ -459,6 +467,7 @@ async function main(): Promise<void> {
       window: win,
       paths,
       serverDir,
+      backup: { layout: backupLayout, targets: backupCheck },
       restart: () => restartServer("서버를 다시 시작하는 중입니다…"),
       quit: () => app.quit(),
       allowedOrigin: () => allowedOrigin,

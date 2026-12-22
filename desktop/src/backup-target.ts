@@ -50,7 +50,20 @@ export function protectedFolders(layout: InstallLayout, p: path.PlatformPath = p
   return [installFolder(layout.platform, layout.execPath, p), layout.resourcesPath, layout.serverDir, layout.userData, p.dirname(layout.database)];
 }
 
-export type BackupTargetRefusal = { message: string; detail: string };
+/**
+ * The running app's layout: Node's `process` (with Electron's
+ * `resourcesPath`), the server folder it forks and its paths.
+ */
+export function runningLayout(
+  proc: { platform: NodeJS.Platform; execPath: string; resourcesPath: string },
+  serverDir: string,
+  paths: { userData: string; database: string },
+): InstallLayout {
+  return { platform: proc.platform, execPath: proc.execPath, resourcesPath: proc.resourcesPath, serverDir, userData: paths.userData, database: paths.database };
+}
+
+/** The dialog's copy, and the overlap behind it (the in-app smoke reads it). */
+export type BackupTargetRefusal = { message: string; detail: string; overlap: FolderOverlap };
 
 export const BACKUP_TARGET_REFUSED = "백업 파일을 이 폴더에 저장할 수 없습니다.";
 
@@ -83,7 +96,24 @@ export function backupTargetRefusal(
   p: path.PlatformPath = path,
 ): BackupTargetRefusal | null {
   const overlap = folderInside(p.dirname(target), protectedList, fs, { path: p });
-  return overlap === null ? null : { message: BACKUP_TARGET_REFUSED, detail: refusalDetail(overlap) };
+  return overlap === null ? null : { message: BACKUP_TARGET_REFUSED, detail: refusalDetail(overlap), overlap };
+}
+
+export type BackupTargets = {
+  /** `protectedFolders` of the layout, the install folder first. */
+  folders: readonly string[];
+  /** `backupTargetRefusal` of a target against `folders`. */
+  refusal(target: string): BackupTargetRefusal | null;
+};
+
+/**
+ * The check "백업 만들기…" runs on the chosen file, built once from the
+ * running app's layout (`runningLayout`). main.ts hands the same one to the
+ * in-app smoke, which checks it on the packaged app.
+ */
+export function backupTargets(layout: InstallLayout, fs: IdentityFs, p: path.PlatformPath = path): BackupTargets {
+  const folders = protectedFolders(layout, p);
+  return { folders, refusal: (target) => backupTargetRefusal(target, folders, fs, p) };
 }
 
 export const CLOUD_SERVICES = {
