@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EXIT_CODES } from "@/lib/standalone/entry";
 import { PORT_TRIES } from "./constants";
-import { exitOutcome, type UnaskedExit } from "./exit-dialog";
+import { DATA_FOLDER_STAYS, exitOutcome, NO_REGISTER_HOOKS, type UnaskedExit } from "./exit-dialog";
 
 const LOG = "/Users/me/Library/Application Support/BeerMockJudge/logs/main.log";
 const ctx = { logPath: LOG, stderrTail: "", triedPorts: [20000], portTries: PORT_TRIES };
@@ -16,6 +16,8 @@ const linesOf = (code: number) => {
   expect(lines.slice(-2)).toEqual(["", `로그 파일: ${LOG}`]);
   return lines.slice(0, -2);
 };
+/** Any mention of deleting: 삭제, or a form of 지우다 (지우, 지운, 지워, 지웁). */
+const DELETION = /지[우운워웁]|삭제/;
 
 describe("exitOutcome", () => {
   it("matches the entry's exit codes", () => {
@@ -95,9 +97,9 @@ describe("exitOutcome", () => {
       "메시지가 파일이나 폴더를 확인하지 못했다고 하면, 지우지 말고 읽을 수 있게 권한을 고친 뒤 다시 시작해 주세요.",
       "그 파일이 왜 그곳에 있는지 모르겠다면 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.",
     ]);
-    // No line advises a deletion or a reinstall except as a "don't".
+    // No line advises a deletion or a reinstall except as a "don't" (every form of 지우다: 지우, 지운, 지워, 지웁).
     for (const line of lines) {
-      if (/지우|삭제|설치/.test(line)) expect(line, line).toMatch(/마세요|지우지 말고|지워집니다/);
+      if (DELETION.test(line) || line.includes("설치")) expect(line, line).toMatch(/마세요|지우지 말고|지워집니다/);
     }
   });
 
@@ -111,8 +113,43 @@ describe("exitOutcome", () => {
     expect(dialog(exitOutcome(exit(1), ctx)).message).toContain("시작하는 중");
   });
 
-  it("a spawn or protocol error: reinstall, no restart", () => {
-    expect(dialog(exitOutcome(exit(null, { spawnError: "ENOENT" }), ctx))).toMatchObject({ restart: false, detail: expect.stringContaining("ENOENT") });
-    expect(dialog(exitOutcome(exit(0, { protocolError: "ready line: local" }), ctx))).toMatchObject({ restart: false });
+  // Reinstall advice with no exit-25 check behind it: it holds because the backup never writes
+  // into the install folder (backupTargetRefusal), and it says, as 24 does, that the data stays (#111).
+  it("a spawn or protocol error: reinstall, with 24's line that the data folder stays; no restart; nothing else deleted", () => {
+    const linesFor = (e: UnaskedExit) => {
+      const d = dialog(exitOutcome(e, ctx));
+      expect(d.restart).toBe(false);
+      const lines = d.detail.split("\n");
+      expect(lines.slice(-2)).toEqual(["", `로그 파일: ${LOG}`]);
+      return lines.slice(0, -2);
+    };
+    const spawn = linesFor(exit(null, { spawnError: "ENOENT" }));
+    expect(spawn).toEqual([
+      "앱을 삭제한 뒤 다시 설치해 보세요.",
+      "회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.",
+      "(ENOENT)",
+    ]);
+    const protocol = linesFor(exit(0, { protocolError: "ready line: local" }));
+    expect(protocol).toEqual([
+      "앱 파일이 손상되었거나 서로 맞지 않습니다. 앱을 삭제한 뒤 다시 설치해 주세요.",
+      "회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.",
+      "(ready line: local)",
+    ]);
+    // The only deletions advised are the app's own and, the one exception, exit 24's lock file
+    // (it holds no member data); anything else mentioned is a "don't".
+    const lockLine = "아래 서버 메시지가 인증서 폴더(tls)나 그 위 폴더를 가리키면, 그 폴더나 링크의 소유자·권한을 고치거나 메시지가 알려 주는 잠금 파일을 지운 뒤 다시 시도해 주세요.";
+    expect(linesOf(24)).toContain(lockLine);
+    for (const line of [...spawn, ...protocol, ...linesOf(24)]) {
+      if (DELETION.test(line) && line !== lockLine) expect(line, line).toMatch(/앱을 삭제한 뒤|지우지 마세요/);
+    }
+  });
+
+  it("shares exit 24's data line with every reinstall message, the main process's own included", () => {
+    expect(DATA_FOLDER_STAYS).toBe("회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.");
+    expect(linesOf(24)).toContain(DATA_FOLDER_STAYS);
+    expect(NO_REGISTER_HOOKS).toBe(
+      "이 앱의 Node.js에 module.registerHooks가 없어 서버를 실행할 수 없습니다. 앱을 다시 설치해 주세요.\n\n" +
+        "회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.",
+    );
   });
 });
