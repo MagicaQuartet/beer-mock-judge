@@ -689,7 +689,7 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
         bootstrap: async (_db, options) => {
           const problem = options.checkOpened ? options.checkOpened(opened) : "checkOpened was not passed";
           if (problem !== null) throw new MigrationRefusal(problem);
-          return { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [] };
+          return { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [], vacuumError: null, vacuumSkipped: false };
         },
       });
 
@@ -973,7 +973,7 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
       bootstrap: async () => {
         run.log.push("bootstrap");
         stop = true;
-        return { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [] };
+        return { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [], vacuumError: null, vacuumSkipped: false };
       },
     });
     expect(await runServerEntry(run.deps)).toBe(0);
@@ -982,6 +982,23 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
     // The fingerprint line came before the stop; the summary would have come after it.
     expect(run.stdout).toEqual(["HTTPS 인증서 SHA-256 지문: AA:BB\n"]);
     expect(run.stderr).toEqual([]);
+    expect(run.envAtStart).toBeNull();
+  });
+
+  it("hands the bootstrap the stop, so one asked for while it migrates skips the start's VACUUM (#93)", async () => {
+    let stop = false;
+    const seen: boolean[] = [];
+    const run = harness({ DATABASE_URL: FAKE_DB_URL, PORT: "3705" }, fakeBundle(), {
+      stopRequested: () => stop,
+      bootstrap: async (_db, options) => {
+        seen.push(options.stopRequested ? await options.stopRequested() : true);
+        stop = true;
+        seen.push(options.stopRequested ? await options.stopRequested() : false);
+        return { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [], vacuumError: null, vacuumSkipped: true };
+      },
+    });
+    expect(await runServerEntry(run.deps)).toBe(0);
+    expect(seen).toEqual([false, true]);
     expect(run.envAtStart).toBeNull();
   });
 

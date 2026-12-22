@@ -4,7 +4,7 @@ import { clearConsensus } from "@/lib/rooms/consensus";
 import { clearCritiques } from "@/lib/rooms/critiques";
 import { maybeReveal } from "@/lib/rooms/reveal";
 import { ENTRY_STATUS, ROOM_STATUS } from "@/lib/rooms/status";
-import { WRITE_TX_OPTIONS } from "@/lib/tx-options";
+import { isDiskFull, isTransactionApiError } from "@/lib/prisma-errors";
 
 // Account deletion with room cleanup, as ONE transaction (rooms.md "Account
 // deletion"). /privacy, the sign-up notice and the account page describe
@@ -17,20 +17,79 @@ const UNFINISHED = [ROOM_STATUS.LOBBY, ROOM_STATUS.JUDGING];
 /** "Some participant other than the deleting user." */
 const others = (userId: string) => ({ userId: { not: userId } });
 
-/** Delete `userId` and clean up their rooms atomically. Idempotent (a gone user is a no-op). */
+/**
+ * The deletion's own transaction options (#93). The same 10 s `maxWait` as
+ * `WRITE_TX_OPTIONS` (it queues on the one connection like every write), and a
+ * 30 s `timeout`: overwriting what it frees makes the deletion's cost grow
+ * with the member's bytes, not only their rows. At the byte bound of one
+ * member's imported archive (MAX_ARCHIVED_*, `SESSION_MAX_BYTES`: a 750 MB
+ * file) it took 3.2–5.8 s against 0.8–1.0 s without overwriting (Apple M1 Max;
+ * decisions.md 2026-12-22, "Cost"), so 10 s left less than 2× margin. Past the
+ * timeout the deletion runs again without overwriting (`deleteUserAccount`),
+ * so the timeout bounds how long the overwriting attempt holds the connection.
+ */
+export const DELETION_TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 } as const;
+
+/** How the member's rows left the database file: overwritten by the deletion, or left in free space for the VACUUM after it. */
+export type AccountDeletion = "overwritten" | "left-for-vacuum";
+
+/**
+ * Delete `userId` and clean up their rooms atomically. Idempotent (a gone user is a no-op).
+ *
+ * Everything this transaction deletes is overwritten with zeros in the
+ * database file (#93): Prisma's SQLite is built without SECURE_DELETE, so a
+ * plain delete leaves the rows' bytes in free space. The deleting action then
+ * has the file VACUUMed (`requestVacuum`) for what earlier updates left there.
+ *
+ * Overwriting journals every page it frees, so it needs free disk space and
+ * time in step with the member's data. When that deletion runs and fails on a
+ * full disk (SQLITE_FULL) or runs out of time (P2028), it is rolled back and
+ * run once more without overwriting ("left-for-vacuum"), so a member can
+ * always leave; the VACUUM after it removes the bytes. Any other failure
+ * throws, with nothing deleted. Either way `secure_delete` is off again
+ * afterwards, failures included, on the app's one pinned connection.
+ */
 export async function deleteUserAccount(
-  db: Pick<PrismaClient, "$transaction">,
+  db: Pick<PrismaClient, "$transaction" | "$queryRaw">,
   userId: string,
-): Promise<void> {
-  await db.$transaction(async (tx) => {
-    await cleanupRoomsForDeletedUser(tx, userId);
-    // 7. Delete the user. Sessions cascade; Room.headUserId is SetNull.
-    await tx.user.deleteMany({ where: { id: userId } });
-    // Explicit options (#27, PR #37): the User cascade includes the imported
-    // archive, bounded per user (MAX_ARCHIVED_*) so it deletes well inside the
-    // timeout at the bound (measured: decisions.md "Per-user archive row
-    // bound"); 10 s leaves room for the queue on the one connection.
-  }, WRITE_TX_OPTIONS);
+): Promise<AccountDeletion> {
+  let started = false;
+  try {
+    await db.$transaction(async (tx) => {
+      started = true;
+      // First, so every step below is wiped. Per connection, and the interactive
+      // transaction holds one; ON, not FAST, which leaves freed and overflow pages
+      // (long comments) as they were. It returns a row, hence $queryRaw.
+      await tx.$queryRaw`PRAGMA secure_delete=ON`;
+      try {
+        await deleteUserRows(tx, userId);
+      } catch (error) {
+        // Not transactional: a rollback leaves it on. A timed-out transaction refuses
+        // this too ("Transaction already closed"), hence the reset on the client below.
+        await tx.$queryRaw`PRAGMA secure_delete=OFF`.catch(() => undefined);
+        throw error;
+      }
+      // Off again, so other writes on this connection behave the same whether or
+      // not a deletion ran on it; the pages above are already zeroed.
+      await tx.$queryRaw`PRAGMA secure_delete=OFF`;
+    }, DELETION_TX_OPTIONS);
+    return "overwritten";
+  } catch (error) {
+    // The transaction is over (rolled back), so the client's next query gets its
+    // connection back: the same one under the app's connection_limit=1 pin.
+    if (started) await db.$queryRaw`PRAGMA secure_delete=OFF`.catch(() => undefined);
+    // A transaction that never started (maxWait) or failed otherwise is not retried.
+    if (!started || !(isDiskFull(error) || isTransactionApiError(error))) throw error;
+  }
+  await db.$transaction((tx) => deleteUserRows(tx, userId), DELETION_TX_OPTIONS);
+  return "left-for-vacuum";
+}
+
+/** Steps 1–7, inside the deleting transaction. */
+async function deleteUserRows(tx: CleanupTx, userId: string): Promise<void> {
+  await cleanupRoomsForDeletedUser(tx, userId);
+  // 7. Delete the user. Sessions cascade; Room.headUserId is SetNull.
+  await tx.user.deleteMany({ where: { id: userId } });
 }
 
 /** Steps 1–6 of the account-deletion rule; must run inside the deleting transaction. */

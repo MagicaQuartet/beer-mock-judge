@@ -1198,13 +1198,15 @@ function servedKeyFiles(bundleDir: string, tls: boolean): string | null {
  * HTTPS, Next gets `LOCAL_HOST` and the local port instead of `HOSTNAME` and
  * `PORT`, which the TLS listener takes (`announceWhenListening`). A stop asked
  * for while starting (`stopRequested`, awaited, so that a close Node hasn't
- * read yet counts) is honoured before the database step and again after it,
- * before the served-folders checks (so a stop read only then may still end in
- * `dataInBundle` or `tls`), so a migration under way is finished, never cut
- * off; the fingerprint line and the bootstrap summary are written only after
- * the check before them, so a stop writes nothing more. Returns the exit code
- * (0 once Next is started: the process then lives as long as Next's server; 0
- * too when stopped before that).
+ * read yet counts) is honoured before the database step, inside it just before
+ * the start's VACUUM (#93, skipped then; the next start runs it), and again
+ * after it, before the served-folders checks (so a stop read only then may
+ * still end in `dataInBundle` or `tls`), so a migration or a VACUUM under way
+ * is finished, never cut off (a VACUUM's time grows with the file); the
+ * fingerprint line and the bootstrap summary are written only after the check
+ * before them, so a stop writes nothing more. Returns the exit code (0 once
+ * Next is started: the process then lives as long as Next's server; 0 too
+ * when stopped before that).
  */
 export async function runServerEntry(deps: ServerEntryDeps): Promise<number> {
   const refuse = (code: number, message: string) => {
@@ -1296,6 +1298,8 @@ export async function runServerEntry(deps: ServerEntryDeps): Promise<number> {
       now: deps.now,
       // Where SQLite really opened the file: the check above can't follow every path SQLite does.
       checkOpened: (openedFile) => openedDatabaseProblem(deps.bundleDir, env.databaseFile, env.tls?.dir ?? null, openedFile),
+      // A stop asked for by the time the start's VACUUM (#93) is due skips it: its time grows with the file.
+      stopRequested: () => deps.stopRequested(),
     });
   } catch (error) {
     if (error instanceof MigrationRefusal) {

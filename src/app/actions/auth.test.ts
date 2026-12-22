@@ -25,12 +25,22 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
+// --- next/server: after() keeps its callbacks, as Next does until the response is sent ---
+const afterCallbacks: (() => unknown)[] = [];
+vi.mock("next/server", () => ({ after: (callback: () => unknown) => void afterCallbacks.push(callback) }));
+
 // --- @/lib/db ---------------------------------------------------------------
 const dbMock = {
   user: { create: vi.fn(), findUnique: vi.fn(), deleteMany: vi.fn() },
   session: { create: vi.fn(), findUnique: vi.fn(), deleteMany: vi.fn() },
+  // The action never VACUUMs itself (#93): requestVacuum (mocked below) does, later.
+  $executeRaw: vi.fn(),
 };
 vi.mock("@/lib/db", () => ({ db: dbMock }));
+
+// The VACUUM scheduler (#93) is tested in src/lib/vacuum.test.ts; here: when the action asks for it.
+const requestVacuum = vi.fn();
+vi.mock("@/lib/vacuum", () => ({ requestVacuum: (db: unknown) => requestVacuum(db) }));
 
 // Real password + session helpers run; verifyPassword is wrapped so calls can be counted.
 vi.mock("@/lib/auth/password", async (importOriginal) => {
@@ -41,10 +51,11 @@ vi.mock("@/lib/auth/password", async (importOriginal) => {
 // Account deletion's room cleanup + user delete is one lib transaction, covered
 // against real SQLite in src/lib/rooms/account-deletion.test.ts. Here: who it
 // is called for, and when.
-const deleteUserAccount = vi.fn(async (...args: [db: unknown, userId: string]) => {
+const deleteUserAccount = vi.fn(async (...args: [db: unknown, userId: string]): Promise<"overwritten" | "left-for-vacuum"> => {
   void args;
   // The cookie must still be set while the delete runs (cleared only after it).
   deletionSawCookie = cookieStore.has(SESSION_COOKIE);
+  return "overwritten";
 });
 let deletionSawCookie: boolean | undefined;
 vi.mock("@/lib/rooms/account-deletion", () => ({
@@ -91,10 +102,12 @@ function loggedInAs(user: { id: string; username: string }, token = "existing-to
 
 beforeEach(() => {
   cookieStore.clear();
+  afterCallbacks.length = 0;
   vi.clearAllMocks();
   dbMock.session.findUnique.mockResolvedValue(null);
   dbMock.session.deleteMany.mockResolvedValue({ count: 0 });
   dbMock.user.deleteMany.mockResolvedValue({ count: 1 });
+  dbMock.$executeRaw.mockResolvedValue(0);
 });
 
 // ---------------------------------------------------------------------------
@@ -397,5 +410,57 @@ describe("deleteAccount", () => {
 
     await expect(deleteAccount({}, form({ password: "right-password" }))).rejects.toThrow("disk full");
     expect(cookieStore.get(SESSION_COOKIE)?.value).toBe("existing-token");
+    expect(afterCallbacks).toHaveLength(0);
+    expect(requestVacuum).not.toHaveBeenCalled();
+  });
+
+  // #93: the file is rewritten after the deletion, so its free space keeps nothing deleted; off the
+  // request path, since a VACUUM holds the one connection for as long as the whole file takes.
+  it("asks for a VACUUM of the app's database after the response, never on the request path", async () => {
+    loggedInAs(me);
+    dbMock.user.findUnique.mockResolvedValue({ passwordHash: await hashPassword("right-password") });
+
+    await expectRedirect(deleteAccount({}, form({ password: "right-password" })), "/");
+
+    // Nothing ran yet: Next runs after() callbacks once the response is sent.
+    expect(requestVacuum).not.toHaveBeenCalled();
+    expect(dbMock.$executeRaw).not.toHaveBeenCalled();
+    expect(afterCallbacks).toHaveLength(1);
+    // The callback only asks (and returns nothing for Next's stop to wait on).
+    expect(afterCallbacks[0]()).toBeUndefined();
+    expect(requestVacuum).toHaveBeenCalledTimes(1);
+    expect(requestVacuum).toHaveBeenCalledWith(dbMock);
+    expect(dbMock.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it("logs a line without member data when the deletion couldn't overwrite, and still asks for the VACUUM", async () => {
+    loggedInAs(me);
+    dbMock.user.findUnique.mockResolvedValue({ passwordHash: await hashPassword("right-password") });
+    deleteUserAccount.mockResolvedValueOnce("left-for-vacuum");
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await expectRedirect(deleteAccount({}, form({ password: "right-password" })), "/");
+
+      expect(cookieStore.get(SESSION_COOKIE)).toMatchObject({ value: "", options: { maxAge: 0 } });
+      expect(warned).toHaveBeenCalledTimes(1);
+      const line = String(warned.mock.calls[0][0]);
+      expect(line).toBe("An account deletion ran without overwriting (a full disk or a timeout); the VACUUM after it removes the bytes.");
+      afterCallbacks[0]();
+      expect(requestVacuum).toHaveBeenCalledWith(dbMock);
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  it("logs nothing when the deletion overwrote what it deleted", async () => {
+    loggedInAs(me);
+    dbMock.user.findUnique.mockResolvedValue({ passwordHash: await hashPassword("right-password") });
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await expectRedirect(deleteAccount({}, form({ password: "right-password" })), "/");
+      expect(warned).not.toHaveBeenCalled();
+    } finally {
+      warned.mockRestore();
+    }
   });
 });

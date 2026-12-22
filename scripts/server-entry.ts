@@ -238,21 +238,23 @@
 //   only a signal stops it, and one before the ready line ends the process at
 //   once. A second stop while the first drains (a signal after the channel
 //   closed, or a second signal) changes nothing. A stop asked for while it
-//   starts lets a migration under way finish, then exits 0 before Next starts,
-//   writing nothing more (with a channel, a write that fails because the
-//   caller is gone is ignored); one after Next loaded stops it once the ready
-//   line is out. Timing: send SIGKILL, which ends the process with no cleanup,
-//   no sooner than 15 s after asking or, if the ready line came after asking,
-//   15 s after that line (the database step is then over, and the cleanup runs
-//   at once); before the ready line, wait for the exit, since the stop first
-//   waits for the database step, which has no such bound (about 60 s of
-//   locked-rename retry, RENAME_RETRY; up to 10 min per migration,
-//   MIGRATION_TIMEOUT_MS). NEXT_MANUAL_SIG_HANDLE, NEXT_CPU_PROF and
-//   __NEXT_PRIVATE_CPU_PROFILE turn the graceful stop off and are refused
-//   (20). They are the ones the entry refuses, not every setting that changes
-//   the stop: the minimal environment above keeps out the rest, namely
-//   NODE_OPTIONS preloads (--require, --import), whose own handler can exit
-//   and cut the drain; NODE_OPTIONS flags that act on SIGTERM
+//   starts lets a migration under way finish, and the start's VACUUM (#93) if
+//   it has begun (one not yet begun is skipped, and the next start runs it),
+//   then exits 0 before Next starts, writing nothing more (with a channel, a
+//   write that fails because the caller is gone is ignored); one after Next
+//   loaded stops it once the ready line is out. Timing: send SIGKILL, which
+//   ends the process with no cleanup, no sooner than 15 s after asking or, if
+//   the ready line came after asking, 15 s after that line (the database step
+//   is then over, and the cleanup runs at once); before the ready line, wait
+//   for the exit, since the stop first waits for the database step, which has
+//   no such bound (about 60 s of locked-rename retry, RENAME_RETRY; up to
+//   10 min per migration, MIGRATION_TIMEOUT_MS; a VACUUM whose time grows with
+//   the file, about 5 ms per MB on an Apple M1 Max). NEXT_MANUAL_SIG_HANDLE,
+//   NEXT_CPU_PROF and __NEXT_PRIVATE_CPU_PROFILE turn the graceful stop off and
+//   are refused (20). They are the ones the entry refuses, not every setting
+//   that changes the stop: the minimal environment above keeps out the rest,
+//   namely NODE_OPTIONS preloads (--require, --import), whose own handler can
+//   exit and cut the drain; NODE_OPTIONS flags that act on SIGTERM
 //   (--heapsnapshot-signal=SIGTERM writes the process memory, members' data,
 //   session tokens and the TLS private key included, into the bundle folder at
 //   every stop, and its listener keeps the exit 1 below from firing;

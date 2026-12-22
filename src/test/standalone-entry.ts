@@ -284,7 +284,7 @@ export function harness(env: Record<string, string | undefined>, bundleDir: stri
     },
     bootstrap: async () => {
       recorded.log.push("bootstrap");
-      return { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [] };
+      return { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [], vacuumError: null, vacuumSkipped: false };
     },
     stopRequested: () => false,
     watchReady: (front) => {
