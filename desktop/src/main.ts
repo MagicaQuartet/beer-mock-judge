@@ -12,6 +12,7 @@
 //   pages.ts       the window's settings and the status page
 //   menu.ts        the menu (§8); backup.ts "백업 만들기…"; log.ts the log
 //   backup-target.ts where a backup may go (#111), folder-check.ts the check
+//   smoke-dir.ts   BEER_MOCK_JUDGE_SMOKE_DIR and its refusal of the real folder
 //   smoke.ts       the CI smoke run, only with BEER_MOCK_JUDGE_SMOKE_DIR set
 import { execFile, fork } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -32,7 +33,8 @@ import { appPaths, prepareFolders, userDataFolder } from "./paths";
 import { portCandidates } from "./ports";
 import { buildServerEnv, serverExecArgv, serverForkOptions } from "./server-env";
 import { loadSettings } from "./settings";
-import { smokeDirFrom, startSmoke, type SmokeHooks } from "./smoke";
+import { startSmoke, type SmokeHooks } from "./smoke";
+import { SMOKE_DIR_REFUSED_EXIT, smokeDirFrom, smokeDirProblem, smokeUserData } from "./smoke-dir";
 import { ServerSupervisor } from "./supervisor";
 
 // The entry confines module lookup with `module.registerHooks` and must not be
@@ -44,9 +46,19 @@ if (typeof (Module as unknown as { registerHooks?: unknown }).registerHooks !== 
 }
 
 const smokeDir = smokeDirFrom(process.env);
-const userData = smokeDir ? path.join(smokeDir, "BeerMockJudge") : userDataFolder(process.platform, process.env, app.getPath("appData"));
+const realUserData = () => userDataFolder(process.platform, process.env, app.getPath("appData"));
+// The CI smoke must never run in the real app folder (smoke-dir.ts). A refused
+// folder ends the app here, with userData left unset, and the gate at the end
+// of this file keeps main() and the single-instance lock (which writes in
+// userData) from running even if app.exit returns.
+const smokeRefusal = smokeDir === null ? null : smokeDirProblem(smokeDir, realUserData, nodeIdentityFs);
+if (smokeRefusal !== null) {
+  process.stderr.write(`${smokeRefusal}\n`);
+  app.exit(SMOKE_DIR_REFUSED_EXIT);
+}
+const userData = smokeDir ? smokeUserData(smokeDir) : realUserData();
 // Before `ready`, and before the single-instance lock, which is per userData.
-app.setPath("userData", userData);
+if (smokeRefusal === null) app.setPath("userData", userData);
 const paths = appPaths(userData);
 const devTools = !app.isPackaged;
 const serverDir = app.isPackaged ? path.join(process.resourcesPath, "server") : path.resolve(app.getAppPath(), "..", "dist", "server");
@@ -481,12 +493,15 @@ app.on("before-quit", (quit) => {
   });
 });
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
-  main().catch((error: unknown) => {
-    event(`시작 실패: ${error instanceof Error ? error.message : String(error)}`);
-    dialog.showErrorBox(APP_NAME, `맥주 모의 심사를 시작하지 못했습니다.\n\n로그 파일: ${paths.log}`);
-    app.exit(1);
-  });
+// Nothing past this point for a refused smoke folder (above).
+if (smokeRefusal === null) {
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+  } else {
+    main().catch((error: unknown) => {
+      event(`시작 실패: ${error instanceof Error ? error.message : String(error)}`);
+      dialog.showErrorBox(APP_NAME, `맥주 모의 심사를 시작하지 못했습니다.\n\n로그 파일: ${paths.log}`);
+      app.exit(1);
+    });
+  }
 }

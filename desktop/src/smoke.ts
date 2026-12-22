@@ -1,6 +1,8 @@
 // The CI smoke run of the packaged app (§13; desktop/smoke/README.md). Only
-// active when BEER_MOCK_JUDGE_SMOKE_DIR names an absolute folder: the app then
-// keeps all its files in `<dir>/BeerMockJudge` instead of the user's folder,
+// active when BEER_MOCK_JUDGE_SMOKE_DIR names an absolute folder (smoke-dir.ts,
+// which refuses the real app folder and anything inside it before anything is
+// written): the app then keeps all its files in `<dir>/BeerMockJudge` instead
+// of the user's folder,
 // opens no external URL (it records them), answers its own dialogs with
 // "종료", and, once the server is ready, runs the checks below in its real
 // window and writes `<dir>/smoke-report.json` before quitting the normal way.
@@ -14,11 +16,6 @@ import { BrowserWindow, session } from "electron";
 import type { AppPaths } from "./paths";
 import type { Ready } from "./ready";
 import { buildServerEnv, MACOS_CHILD_VARIABLES, serverExecArgv, serverForkOptions, WINDOWS_SPAWN_VARIABLES } from "./server-env";
-
-export function smokeDirFrom(env: Readonly<Record<string, string | undefined>>): string | null {
-  const dir = env.BEER_MOCK_JUDGE_SMOKE_DIR;
-  return dir && path.isAbsolute(dir) ? dir : null;
-}
 
 export type SmokeHooks = {
   externalOpened(url: string): void;
