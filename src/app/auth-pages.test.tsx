@@ -250,8 +250,9 @@ describe("account-deletion disclosure", () => {
       "같은 방 참가자는 완료되거나 종료된 방에서 자신이 볼 수 있었던 심사 기록을 파일로 내려받을 수 있으며, 이 파일에는 그 참가자에게 보이던 다른 심사위원의 아이디와 채점표(수정 이력 포함), 완료된 방에서 보이던 첨삭(첨삭을 쓴 참가자의 아이디와 메모, 수정 시각)이 들어 있습니다. 파일에는 방장의 아이디와 방장이 입력한 내용(방 이름, 출품 이름과 메모, 합의 점수와 요약, 순위)과 내가 가져온 기록도 함께 들어갑니다. 내 아이디와 채점표, 첨삭, 방장으로 입력한 내용도 다른 참가자가 내려받은 파일에 들어갈 수 있습니다. 내려받은 파일은 서비스 밖에 저장되므로 서비스가 관리하거나 삭제할 수 없으며, 계정을 삭제해도 삭제되지 않습니다. 가져온 기록은 가져온 회원 본인에게만 보이며, 그 안의 아이디는 이름으로만 저장되고 이 서비스의 계정과 연결하지 않습니다.",
     );
     expect(s2).toContain("내 심사 기록 보관(기록 파일 내보내기와 가져오기, 가져온 기록의 첨삭 갱신)");
-    // #81 (2026-12-17): copies that outlive a deletion; the new effective date.
-    expect(text).toContain("이 개인정보 처리방침은 2026년 12월 17일부터 시행합니다.");
+    // #93 (2026-12-22): what a deletion leaves in the database file; the new effective date.
+    expect(text).toContain("이 개인정보 처리방침은 2026년 12월 22일부터 시행합니다.");
+    expect(text).not.toContain("2026년 12월 17일부터 시행합니다");
     expect(text).not.toContain("2026년 12월 16일부터 시행합니다");
     expect(text).not.toContain("2026년 12월 15일");
     expect(text).not.toContain("2026년 12월 11일부터 시행합니다");
@@ -364,6 +365,23 @@ describe("account-deletion disclosure", () => {
     ]) {
       expect(text).not.toContain(wrong);
     }
+  });
+
+  // #93: an account deletion overwrites what it deletes and then VACUUMs the file (src/lib/vacuum.ts);
+  // a failed VACUUM is retried by the next deletion, and the desktop app (the standalone entry) at
+  // every start. The claim covers the database file only: the rollback journal and VACUUM's
+  // temporary file are unlinked, not overwritten, and an SSD keeps its own earlier copies.
+  it("/privacy §3 says what an account deletion does to the database file, and claims only the file (#93)", () => {
+    const text = textOf(renderToStaticMarkup(<PrivacyPage />));
+    const s3 = text.slice(text.indexOf("3. 보유 기간 및 파기"), text.indexOf("4. 제3자 제공"));
+    expect(s3).toContain(
+      "데이터베이스 파일에 남는 흔적: 데이터베이스는 지운 내용을 파일의 빈 공간에 한동안 남겨 둘 수 있습니다. 계정을 삭제하면 삭제하는 정보가 있던 자리를 데이터베이스 파일 안에서 덮어써 지우고, 이어서 파일 전체를 다시 정리(VACUUM)해 그 전에 고치거나 지운 내용(채점표를 고치기 전의 내용, 방을 종료할 때 지운 합의 점수 등)이 남긴 흔적도 없앱니다. 계정 삭제가 아닌 삭제와 수정이 남긴 흔적은 그다음 정리 때 없어집니다. 정리하지 못하면(디스크 공간이 부족한 경우 등) 다음에 계정이 삭제될 때 다시 정리하며, 데스크톱 앱은 시작할 때마다 정리합니다. 이 정리는 데이터베이스 파일에 대한 것입니다. 작업 중에 잠시 만들었다가 지우는 임시 파일(변경을 되돌리기 위한 저널 등)은 지우기만 할 뿐 덮어쓰지 않으며, 저장 장치(SSD 등)가 내부에 보관하는 이전 기록은 저장 장치가 관리하므로, 그런 곳에는 지운 내용이 한동안 남을 수 있습니다.",
+    );
+    expect(text).toContain(
+      "2026년 12월 22일: 계정을 삭제하면 삭제하는 정보를 데이터베이스 파일 안에서 덮어써 지우고 파일 전체를 다시 정리함(정리하지 못하면 다음 계정 삭제 때나 데스크톱 앱을 시작할 때 다시 정리, 임시 파일과 저장 장치 내부의 이전 기록은 제외) 추가",
+    );
+    // Claims the code doesn't make good: it wipes the file, not the disk, and only after the VACUUM.
+    for (const wrong of ["복구할 수 없", "완전히 삭제", "디스크에서도", "흔적이 전혀", "0으로 덮어"]) expect(text).not.toContain(wrong);
   });
 
   it("the sign-up notice says what is deleted and what stays, with no blanket promise", async () => {
