@@ -33,6 +33,18 @@ export type ExitOutcome =
 
 const TITLE = "맥주 모의 심사";
 
+/**
+ * Exit 24's line that the data folder stays, shared by every message that
+ * advises reinstalling (24, a spawn error, an unusable ready line, and the
+ * main process's missing `module.registerHooks`): reinstalling replaces the
+ * app's files and never its data folder (userData, outside the install
+ * folder on both OSes).
+ */
+export const DATA_FOLDER_STAYS = "회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.";
+
+/** The main process's own refusal, before any window: this Electron's Node lacks `module.registerHooks`, which the entry needs. */
+export const NO_REGISTER_HOOKS = `이 앱의 Node.js에 module.registerHooks가 없어 서버를 실행할 수 없습니다. 앱을 다시 설치해 주세요.\n\n${DATA_FOLDER_STAYS}`;
+
 function detail(ctx: ExitContext, ...lines: string[]): string {
   const tail = ctx.stderrTail.trim();
   return [...lines, ...(tail ? ["", "서버 메시지:", tail] : []), "", `로그 파일: ${ctx.logPath}`].join("\n");
@@ -68,6 +80,14 @@ function detail(ctx: ExitContext, ...lines: string[]): string {
  * - anything else, a signal or 0 (a stop nobody here asked for): a crash,
  *   which may restart. A SIGKILL the shell didn't send may come from
  *   security software.
+ * - a spawn error (the fork failed) or an unusable ready line (a mismatched
+ *   bundle): reinstall, no restart. No exit-25 check stands behind that
+ *   advice, since the entry never got that far or isn't one this shell
+ *   knows, and a reinstall deletes whatever is in the install folder. That
+ *   holds because the app puts no data file there: its backup refuses the
+ *   install, resources, server and app data folders and every folder below
+ *   them (`backupTargetRefusal`, #111). Both say, as 24 does, that the data
+ *   folder stays (`DATA_FOLDER_STAYS`).
  */
 export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
   if (exit.spawnError !== undefined) {
@@ -75,7 +95,7 @@ export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
       kind: "dialog",
       title: TITLE,
       message: "서버 프로그램을 실행하지 못했습니다.",
-      detail: detail(ctx, "앱을 삭제한 뒤 다시 설치해 보세요.", `(${exit.spawnError})`),
+      detail: detail(ctx, "앱을 삭제한 뒤 다시 설치해 보세요.", DATA_FOLDER_STAYS, `(${exit.spawnError})`),
       restart: false,
     };
   }
@@ -84,7 +104,7 @@ export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
       kind: "dialog",
       title: TITLE,
       message: "서버가 알 수 없는 형식으로 응답해 중지했습니다.",
-      detail: detail(ctx, "앱 파일이 손상되었거나 서로 맞지 않습니다. 앱을 삭제한 뒤 다시 설치해 주세요.", `(${exit.protocolError})`),
+      detail: detail(ctx, "앱 파일이 손상되었거나 서로 맞지 않습니다. 앱을 삭제한 뒤 다시 설치해 주세요.", DATA_FOLDER_STAYS, `(${exit.protocolError})`),
       restart: false,
     };
   }
@@ -139,7 +159,7 @@ export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
           ctx,
           "아래 서버 메시지가 인증서 폴더(tls)나 그 위 폴더를 가리키면, 그 폴더나 링크의 소유자·권한을 고치거나 메시지가 알려 주는 잠금 파일을 지운 뒤 다시 시도해 주세요.",
           "메시지가 앱의 서버 파일(public, static 등)에 든 키, 인증서(PEM) 파일이나 링크를 가리키면 설치된 앱 파일이 바뀐 것입니다. 앱을 삭제한 뒤 새로 설치해 주세요(덮어쓰지 마세요).",
-          "회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.",
+          DATA_FOLDER_STAYS,
         ),
         restart: true,
       };

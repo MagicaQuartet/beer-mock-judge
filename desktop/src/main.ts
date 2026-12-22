@@ -11,6 +11,8 @@
 //   navigation.ts  the navigation and permission policy (§7)
 //   pages.ts       the window's settings and the status page
 //   menu.ts        the menu (§8); backup.ts "백업 만들기…"; log.ts the log
+//   backup-target.ts where a backup may go (#111), folder-check.ts the check
+//   smoke-dir.ts   BEER_MOCK_JUDGE_SMOKE_DIR and its refusal of the real folder
 //   smoke.ts       the CI smoke run, only with BEER_MOCK_JUDGE_SMOKE_DIR set
 import { execFile, fork } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -18,9 +20,23 @@ import * as fs from "node:fs";
 import Module from "node:module";
 import path from "node:path";
 import { app, BrowserWindow, dialog, Menu, type MessageBoxOptions, session, shell, type WebContents } from "electron";
-import { BACKUP_DONE_DETAIL, BACKUP_EXISTS, BACKUP_STOP_DETAIL, BACKUP_STOP_MESSAGE, backupFileName, backupRefusal, journalFiles, writeBackup } from "./backup";
+import {
+  BACKUP_EXISTS,
+  BACKUP_STOP_DETAIL,
+  BACKUP_STOP_MESSAGE,
+  backupDoneDetail,
+  backupFileName,
+  backupRefusal,
+  CLOUD_PROCEED,
+  cloudSyncConfirm,
+  journalFiles,
+  removeBackupWork,
+  writeBackup,
+} from "./backup";
+import { backupTargets, cloudSyncFor, runningLayout } from "./backup-target";
 import { KILL_AFTER_MS, PORT_TRIES, SLOW_PROMPT_MS, SLOW_START_HINT_MS } from "./constants";
-import { exitOutcome } from "./exit-dialog";
+import { exitOutcome, NO_REGISTER_HOOKS } from "./exit-dialog";
+import { nodeIdentityFs } from "./folder-check";
 import { createRotatingLog, logLine } from "./log";
 import { APP_NAME, menuTemplate } from "./menu";
 import { navigationDecision, originOf, permissionAllowed } from "./navigation";
@@ -29,21 +45,32 @@ import { appPaths, prepareFolders, userDataFolder } from "./paths";
 import { portCandidates } from "./ports";
 import { buildServerEnv, serverExecArgv, serverForkOptions } from "./server-env";
 import { loadSettings } from "./settings";
-import { smokeDirFrom, startSmoke, type SmokeHooks } from "./smoke";
+import { startSmoke, type SmokeHooks } from "./smoke";
+import { SMOKE_DIR_REFUSED_EXIT, smokeDirFrom, smokeDirProblem, smokeUserData } from "./smoke-dir";
 import { ServerSupervisor } from "./supervisor";
 
 // The entry confines module lookup with `module.registerHooks` and must not be
 // given `--no-experimental-require-module` (README "Contract for callers").
 // Electron 45's Node 24 has it; refuse a build that doesn't.
 if (typeof (Module as unknown as { registerHooks?: unknown }).registerHooks !== "function") {
-  dialog.showErrorBox(APP_NAME, "이 앱의 Node.js에 module.registerHooks가 없어 서버를 실행할 수 없습니다. 앱을 다시 설치해 주세요.");
+  dialog.showErrorBox(APP_NAME, NO_REGISTER_HOOKS);
   app.exit(1);
 }
 
 const smokeDir = smokeDirFrom(process.env);
-const userData = smokeDir ? path.join(smokeDir, "BeerMockJudge") : userDataFolder(process.platform, process.env, app.getPath("appData"));
+const realUserData = () => userDataFolder(process.platform, process.env, app.getPath("appData"));
+// The CI smoke must never run in the real app folder (smoke-dir.ts). A refused
+// folder ends the app here, with userData left unset, and the gate at the end
+// of this file keeps main() and the single-instance lock (which writes in
+// userData) from running even if app.exit returns.
+const smokeRefusal = smokeDir === null ? null : smokeDirProblem(smokeDir, realUserData, nodeIdentityFs);
+if (smokeRefusal !== null) {
+  process.stderr.write(`${smokeRefusal}\n`);
+  app.exit(SMOKE_DIR_REFUSED_EXIT);
+}
+const userData = smokeDir ? smokeUserData(smokeDir) : realUserData();
 // Before `ready`, and before the single-instance lock, which is per userData.
-app.setPath("userData", userData);
+if (smokeRefusal === null) app.setPath("userData", userData);
 const paths = appPaths(userData);
 const devTools = !app.isPackaged;
 const serverDir = app.isPackaged ? path.join(process.resourcesPath, "server") : path.resolve(app.getAppPath(), "..", "dist", "server");
@@ -54,6 +81,12 @@ const chromiumLicenses =
   process.platform === "darwin"
     ? path.join(process.resourcesPath, "LICENSES.chromium.html")
     : path.join(path.dirname(process.execPath), "LICENSES.chromium.html");
+// Where a backup may not go (#111): never in the install, resources, server or
+// app data folders, nor below them. An update or reinstall deletes what is in
+// the first three, and a copy in the last sits beside the data it should
+// outlive. The in-app smoke checks this same one on the packaged app.
+const backupLayout = runningLayout(process, serverDir, paths);
+const backupCheck = backupTargets(backupLayout, nodeIdentityFs);
 
 const log = createRotatingLog(paths.log, fs);
 function event(text: string): void {
@@ -274,11 +307,15 @@ async function backupOnce(): Promise<void> {
   const chosen = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, saveOptions) : await dialog.showSaveDialog(saveOptions);
   if (chosen.canceled || !chosen.filePath) return;
   const target = path.resolve(chosen.filePath);
-  const relative = path.relative(paths.userData, target);
-  if (!relative.startsWith("..") && !path.isAbsolute(relative)) {
-    await messageBox({ type: "warning", title: APP_NAME, message: "백업 파일은 앱 폴더 밖에 저장해 주세요.", buttons: ["확인"] });
+  const refusal = backupCheck.refusal(target);
+  if (refusal) {
+    await messageBox({ type: "warning", title: APP_NAME, message: refusal.message, detail: refusal.detail, buttons: ["확인"] });
     return;
   }
+  // Before anything is written or stopped: a synced folder would upload every
+  // member's data, which /privacy says stays on this computer (#111).
+  const service = cloudSyncFor(target, nodeIdentityFs);
+  if (service !== null && (await messageBox({ title: APP_NAME, ...cloudSyncConfirm(service) })) !== CLOUD_PROCEED) return;
   // Before stopping; writeBackup's O_EXCL refuses it again in any case.
   if (existsSync(target)) {
     await messageBox({ type: "warning", title: APP_NAME, message: BACKUP_EXISTS, buttons: ["확인"] });
@@ -287,17 +324,26 @@ async function backupOnce(): Promise<void> {
   await stopServer("백업하는 중입니다…");
   let message: string;
   let detail = "";
+  let type: "info" | "warning" = "info";
   const leftovers = journalFiles(paths.database).filter((file) => existsSync(file));
   const afterStop = backupRefusal({ sharing: false, leftovers });
+  // Checked again after the stop: a folder can be replaced while the dialog and the stop wait.
+  const lateRefusal = afterStop ? null : backupCheck.refusal(target);
   if (afterStop) {
     message = afterStop;
+  } else if (lateRefusal) {
+    message = lateRefusal.message;
+    detail = lateRefusal.detail;
+    type = "warning";
   } else if (!existsSync(paths.database)) {
     message = "아직 데이터베이스가 없습니다.";
   } else {
     try {
-      await writeBackup(paths.database, target);
+      await writeBackup(paths.database, target, paths.userData);
+      const cloud = cloudSyncFor(target, nodeIdentityFs);
       message = "백업 파일을 저장했습니다.";
-      detail = BACKUP_DONE_DETAIL;
+      detail = backupDoneDetail(cloud);
+      if (cloud !== null) type = "warning";
       event("백업 파일을 저장했습니다.");
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
@@ -307,7 +353,7 @@ async function backupOnce(): Promise<void> {
     }
   }
   if (quitState === "running") startServer();
-  await messageBox({ type: "info", title: APP_NAME, message, detail, buttons: ["확인"] });
+  await messageBox({ type, title: APP_NAME, message, detail, buttons: ["확인"] });
 }
 
 async function about(): Promise<void> {
@@ -380,6 +426,8 @@ function excludeFromTimeMachine(folder: string): void {
 async function main(): Promise<void> {
   await app.whenReady();
   prepareFolders(paths, fs, process.platform);
+  // A backup cut short leaves a full copy in the app folder (writeBackup).
+  removeBackupWork(paths.userData);
   excludeFromTimeMachine(paths.tls);
   event(`맥주 모의 심사 ${app.getVersion()} 시작 (Electron ${process.versions.electron}, Node.js ${process.versions.node})`);
 
@@ -419,6 +467,7 @@ async function main(): Promise<void> {
       window: win,
       paths,
       serverDir,
+      backup: { layout: backupLayout, targets: backupCheck },
       restart: () => restartServer("서버를 다시 시작하는 중입니다…"),
       quit: () => app.quit(),
       allowedOrigin: () => allowedOrigin,
@@ -453,12 +502,15 @@ app.on("before-quit", (quit) => {
   });
 });
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
-  main().catch((error: unknown) => {
-    event(`시작 실패: ${error instanceof Error ? error.message : String(error)}`);
-    dialog.showErrorBox(APP_NAME, `맥주 모의 심사를 시작하지 못했습니다.\n\n로그 파일: ${paths.log}`);
-    app.exit(1);
-  });
+// Nothing past this point for a refused smoke folder (above).
+if (smokeRefusal === null) {
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+  } else {
+    main().catch((error: unknown) => {
+      event(`시작 실패: ${error instanceof Error ? error.message : String(error)}`);
+      dialog.showErrorBox(APP_NAME, `맥주 모의 심사를 시작하지 못했습니다.\n\n로그 파일: ${paths.log}`);
+      app.exit(1);
+    });
+  }
 }
