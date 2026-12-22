@@ -1,14 +1,24 @@
-// What the CI smoke and its drivers judge (#123): the driver's plan, a dialog's server message, a DACL.
+// What the CI smoke and its drivers judge (#123): the driver's plan, a dialog's server message, a
+// DACL, and the smoke's failure ledger.
 import { describe, expect, it } from "vitest";
-import { exitOutcome } from "./exit-dialog";
-import { daclProblems, dialogServerMessage, parseSmokePlan, SMOKE_PLAN_FILE } from "./smoke-checks";
+import { exitOutcome, type UnaskedExit } from "./exit-dialog";
+import { daclProblems, dialogServerMessage, type ExpectedFailure, FailureLedger, parseSmokePlan, SMOKE_PLAN_FILE } from "./smoke-checks";
 
 describe("parseSmokePlan", () => {
   it("reads exactly one planted exit code, and no plan without the file", () => {
     expect(SMOKE_PLAN_FILE).toBe("smoke-expect.json");
     expect(parseSmokePlan(null)).toEqual({ plan: null });
     expect(parseSmokePlan('{"serverFailure":21}')).toEqual({ plan: { serverFailure: 21 } });
-    expect(parseSmokePlan('{"serverFailure":22}')).toEqual({ plan: { serverFailure: 22 } });
+    expect(parseSmokePlan('{"serverFailure":20}')).toEqual({ plan: { serverFailure: 20 } });
+  });
+
+  it("takes only the refusals whose dialog offers 종료 alone, the one the smoke checks a planted failure for", () => {
+    const ctx = { logPath: "/log", stderrTail: "", redact: (t: string) => t, triedPorts: [10000], portTries: 10 };
+    for (const code of [20, 21, 22, 23, 24, 25]) {
+      const outcome = exitOutcome({ code, signal: null, killedByUs: false, beforeReady: true }, ctx);
+      const onlyQuit = outcome.kind === "dialog" && !outcome.restart;
+      expect("plan" in parseSmokePlan(`{"serverFailure":${code}}`), `exit ${code}`).toBe(onlyQuit);
+    }
   });
 
   it("refuses anything else, so a typo never runs the smoke without its plan", () => {
@@ -146,5 +156,79 @@ describe("daclProblems (Windows ACL by SID)", () => {
   it("finds the DACL after an owner or group whose short name ends in D", () => {
     const sddl = `O:BAG:EDD:(A;;FA;;;WD)`;
     expect(daclProblems(sddl, RUNNER, resolvedOn(sddl))).toEqual(["allows WD (S-1-1-0): (A;;FA;;;WD)"]);
+  });
+});
+
+describe("FailureLedger (the smoke's expected failures)", () => {
+  const exit = (code: number): UnaskedExit => ({ code, signal: null, killedByUs: false, beforeReady: true });
+  const dialog = (buttons: string[]) => ({ message: "서버를 시작하지 못했습니다. (오류 코드 22)", buttons });
+  const named = (answer: "restart" | "quit", code = 22, beforeAnswer?: () => void): ExpectedFailure => ({
+    what: `exit ${code}`,
+    matches: (e) => e.code === code,
+    answer,
+    ...(beforeAnswer ? { beforeAnswer } : {}),
+  });
+
+  it("an unnamed failure fails the run and is answered 종료 (the last button)", () => {
+    const ledger = new FailureLedger();
+    expect(ledger.answer(exit(1), dialog(["다시 시작", "종료"]))).toBe(1);
+    expect(ledger.failure).toMatch(/^server failed: /);
+    // A failure the named one doesn't match is unnamed too.
+    const other = new FailureLedger();
+    other.expect(named("restart", 22));
+    expect(other.answer(exit(21), dialog(["종료"]))).toBe(0);
+    expect(other.failure).toMatch(/^server failed: /);
+  });
+
+  it("a named failure matches once, answered as named; a repeat fails the run", () => {
+    const ledger = new FailureLedger();
+    const order: string[] = [];
+    ledger.expect(named("restart", 22, () => order.push("beforeAnswer")));
+    expect(ledger.answer(exit(22), dialog(["다시 시작", "종료"]), (n) => order.push(`seen ${n.what}`))).toBe(0);
+    expect(order).toEqual(["seen exit 22", "beforeAnswer"]);
+    expect(ledger.failure).toBeNull();
+    expect(ledger.finish()).toBeNull();
+    expect(ledger.answer(exit(22), dialog(["다시 시작", "종료"]))).toBe(1);
+    expect(ledger.failure).toMatch(/^server failed: /);
+  });
+
+  it("a named 다시 시작 its dialog doesn't offer fails the run, answered 종료", () => {
+    const ledger = new FailureLedger();
+    ledger.expect(named("restart", 21));
+    expect(ledger.answer(exit(21), dialog(["종료"]))).toBe(0);
+    expect(ledger.failure).toBe("exit 21: its dialog offers no 다시 시작 (종료)");
+  });
+
+  it("a named failure that never came fails the run at the quit", () => {
+    const ledger = new FailureLedger();
+    ledger.expect(named("quit", 21));
+    expect(ledger.finish()).toBe("exit 21");
+    expect(ledger.failure).toBe("exit 21 never came");
+  });
+
+  it("a named quit is answered with the last button, whatever the dialog offers", () => {
+    for (const buttons of [["종료"], ["다시 시작", "종료"]]) {
+      const ledger = new FailureLedger();
+      ledger.expect(named("quit", 22));
+      expect(ledger.answer(exit(22), dialog(buttons))).toBe(buttons.length - 1);
+      expect(ledger.failure).toBeNull();
+    }
+  });
+
+  it("keeps the first failure; one name at a time; a check that throws fails the run, and the answer still comes", () => {
+    const ledger = new FailureLedger();
+    ledger.fail("timed out");
+    ledger.fail("later");
+    expect(ledger.failure).toBe("timed out");
+    const one = new FailureLedger();
+    one.expect(named("restart"));
+    expect(() => one.expect(named("quit"))).toThrow("a failure is already expected: exit 22");
+    const throwing = new FailureLedger();
+    let released = false;
+    throwing.expect(named("restart", 22, () => (released = true)));
+    const press = throwing.answer(exit(22), dialog(["다시 시작", "종료"]), () => {
+      throw new Error("no log");
+    });
+    expect([press, released, throwing.failure]).toEqual([0, true, "exit 22: no log"]);
   });
 });

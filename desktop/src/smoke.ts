@@ -9,9 +9,11 @@
 // question (강제 종료 once, for the server it paused itself), and 종료 after
 // a server failure, except the one failure it provoked and named, keyed by its
 // exit and used once (`expectFailure`), which it answers as named (다시 시작).
-// Any other failure fails the run, and so does a named one that never comes.
-// Once the server is ready, it runs the checks below in its real window and
-// writes `<dir>/smoke-report.json` before quitting the normal way.
+// Any other failure fails the run, and so does a named one that never comes
+// (`FailureLedger` in smoke-checks.ts, unit-tested). Once the server is ready,
+// it runs the checks below in its real window and writes
+// `<dir>/smoke-report.json` before quitting the normal way, with
+// `completed: true` only when every step ran (the driver requires it).
 //
 // With a plan from the driver in the smoke folder (`SMOKE_PLAN_FILE`, e.g.
 // exit 21 from a non-database file planted as the database), it instead
@@ -34,7 +36,7 @@ import type { Ready } from "./ready";
 import { type CrashAction, RENDERER_CRASH_RELOADS, RENDERER_GONE_MESSAGE, STARTING_MESSAGE } from "./recovery";
 import { buildServerEnv, MACOS_CHILD_VARIABLES, serverExecArgv, serverForkOptions, WINDOWS_SPAWN_VARIABLES } from "./server-env";
 import { KEEP_WAITING, SLOW_START_HINT, SMOKE_SLOW_DELAYS, type SlowPrompt } from "./slow-server";
-import { dialogServerMessage, parseSmokePlan, SMOKE_PLAN_FILE, type SmokePlan } from "./smoke-checks";
+import { dialogServerMessage, type ExpectedFailure, FailureLedger, parseSmokePlan, SMOKE_PLAN_FILE, type SmokePlan } from "./smoke-checks";
 import type { SupervisorState } from "./supervisor";
 
 /** What a server failure's dialog shows (main.ts builds it from `exitOutcome`); the smoke checks it and picks a button. */
@@ -62,15 +64,6 @@ export type SmokeHooks = {
 };
 
 type Check = { name: string; ok: boolean; detail?: unknown };
-
-/** A failure the smoke provokes: keyed by its exit, used once, answered as named. */
-type ExpectedFailure = {
-  what: string;
-  matches(exit: UnaskedExit): boolean;
-  answer: "restart" | "quit";
-  /** Runs just before the answer: what caused the failure is released before 다시 시작. */
-  beforeAnswer?(): void;
-};
 
 type SeenFailure = { what: string; exit: UnaskedExit; dialog: FailureDialog; at: number; allowedOrigin: string | null };
 
@@ -135,6 +128,10 @@ const SPELLCHECK_EVENTS = [
 /** An invite link in a check's detail, without its code. */
 const withoutCode = (url: string | null) => url?.replace(/\/join\/[^/?#]*/, "/join/<code>") ?? null;
 
+/** The in-app watchdog: the whole run, and a run with a planted failure (shorter than the driver's 180 s for it). */
+const RUN_MS = 300_000;
+const PLANNED_RUN_MS = 120_000;
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -171,8 +168,10 @@ export function startSmoke(options: {
   const navigations: Array<{ at: number; status: boolean; starting: boolean }> = [];
   let waiters: Array<(ready: Ready) => void> = [];
   let stopExit: { code: number | null; signal: string | null; killedByUs: boolean } | null = null;
-  let failure: string | null = null;
-  let expected: ExpectedFailure | null = null;
+  /** The run's first failure and the failure it names before provoking it. */
+  const ledger = new FailureLedger();
+  /** Set as the last step of run(), or of a planted failure's checks: a report without it is cut short. */
+  let completed = false;
   /** Set just before the smoke stops the server it paused: the stop's question is answered 강제 종료, once. */
   let forceStop = false;
   /** What a run must release on every path (a held database lock, a paused server), the watchdog's included. */
@@ -196,11 +195,11 @@ export function startSmoke(options: {
   let plan: SmokePlan | null = null;
   const planFile = path.join(dir, SMOKE_PLAN_FILE);
   const planned = parseSmokePlan(existsSync(planFile) ? readFileSync(planFile, "utf8") : null);
-  if ("error" in planned) failure = planned.error;
+  if ("error" in planned) ledger.fail(planned.error);
   else plan = planned.plan;
   if (plan !== null) {
     const code = plan.serverFailure;
-    expected = { what: `exit ${code} (the driver's plan)`, matches: exitCode(code), answer: "quit" };
+    ledger.expect({ what: `exit ${code} (the driver's plan)`, matches: exitCode(code), answer: "quit" });
   }
 
   // The session main.ts set up just before this, in the same turn as its first access, with no
@@ -228,13 +227,15 @@ export function startSmoke(options: {
   const report = () => {
     if (written) return;
     written = true;
-    const ok = failure === null && checks.length > 0 && checks.every((c) => c.ok);
+    const failure = ledger.failure;
+    const ok = failure === null && completed && checks.length > 0 && checks.every((c) => c.ok);
     writeFileSync(
       path.join(dir, "smoke-report.json"),
       `${JSON.stringify(
         {
           ok,
           failure,
+          completed,
           plan,
           checks,
           readies,
@@ -303,16 +304,14 @@ export function startSmoke(options: {
     return rendererEvents.length > seen ? rendererEvents[seen].action : undefined;
   };
   /** Names the failure the next step provokes; the failure itself must come within that step. */
-  const expectFailure = (failureExpected: ExpectedFailure) => {
-    if (expected !== null) throw new Error(`a failure is already expected: ${expected.what}`);
-    expected = failureExpected;
-  };
+  const expectFailure = (failureExpected: ExpectedFailure) => ledger.expect(failureExpected);
 
   /**
    * The dialog main.ts showed for a provoked failure (#123): its title, its
    * message with the exit code and its buttons; the log's "서버 실패:" line
    * with that message; and its server message, which is the entry's stderr as
-   * the log has it, with the home folder written as `~`.
+   * the log has it. (The stderr of exits 21 and 22 names no path, so this says
+   * nothing about the home folder's redaction: the log's own check does.)
    */
   const dialogChecks = (label: string, seen: SeenFailure | undefined, code: number, buttons: string[]) => {
     if (seen === undefined) {
@@ -333,7 +332,7 @@ export function startSmoke(options: {
     const serverMessage = dialogServerMessage(dialog.detail);
     const lines = serverMessage?.split("\n") ?? [];
     check(
-      `${label}: the dialog shows the entry's stderr as the log has it (home folder as ~), and the log file`,
+      `${label}: the dialog shows the entry's stderr as the log has it, and the log file`,
       serverMessage !== null && lines.every((line) => log.includes(line)) && !homeIn(serverMessage) && dialog.detail.endsWith(`\n로그 파일: ${paths.log}`),
       { serverMessage, missingFromLog: lines.filter((line) => !log.includes(line)), homeInMessage: serverMessage !== null && homeIn(serverMessage) },
     );
@@ -651,8 +650,10 @@ export function startSmoke(options: {
     dialogChecks("exit 22", busyFailure, 22, ["다시 시작", "종료"]);
     const fourthAt = fourth === null ? null : readyTimes[readies.indexOf(fourth)];
     const { lockedAt, releasedAt } = lock;
+    // The smoke releases the lock just before it presses 다시 시작 (`beforeAnswer`), so the order
+    // below is how the step ran, not something the app chose: this checks that 다시 시작 reached ready.
     check(
-      "다시 시작 after exit 22 reaches ready, only after the lock was released",
+      "다시 시작 after exit 22, pressed once the smoke released the lock, reaches ready",
       busyFailure !== undefined && lockedAt !== null && releasedAt !== null && fourthAt !== null && busyFailure.at <= releasedAt && fourthAt > releasedAt,
       { lockedAt, failedAt: busyFailure?.at ?? null, releasedAt, readyAt: fourthAt },
     );
@@ -838,6 +839,7 @@ export function startSmoke(options: {
     }
 
     check("server child is running", options.pid() !== undefined);
+    completed = true;
   }
 
   /** The planted failure's own checks, in its dialog's turn: the run has no ready line to wait for. */
@@ -849,14 +851,20 @@ export function startSmoke(options: {
         detail: seen.dialog.detail.split("\n").slice(0, 4),
       });
     }
+    completed = true;
   }
 
-  const watchdog = setTimeout(() => {
-    failure = "timed out";
-    runCleanups();
-    report();
-    options.quit();
-  }, 300_000);
+  // A planted failure comes within seconds: its watchdog ends well inside the driver's own limit
+  // for that launch (run-app.mjs, 180 s), so the app, not the driver's kill, writes the report.
+  const watchdog = setTimeout(
+    () => {
+      ledger.fail("timed out");
+      runCleanups();
+      report();
+      options.quit();
+    },
+    plan !== null ? PLANNED_RUN_MS : RUN_MS,
+  );
 
   return {
     externalOpened(url) {
@@ -873,36 +881,27 @@ export function startSmoke(options: {
       waiters = [];
       for (const resolve of pending) resolve(ready);
       if (readies.length !== 1) return;
-      if (plan !== null || failure !== null) {
-        failure ??= `the server became ready, but the driver planted exit ${plan?.serverFailure}`;
+      if (plan !== null || ledger.failure !== null) {
+        if (plan !== null) ledger.fail(`the server became ready, but the driver planted exit ${plan.serverFailure}`);
         options.quit();
         return;
       }
       run(ready).then(
         () => options.quit(),
         (error: unknown) => {
-          failure = error instanceof Error ? (error.stack ?? error.message) : String(error);
+          ledger.fail(error instanceof Error ? (error.stack ?? error.message) : String(error));
           runCleanups();
           options.quit();
         },
       );
     },
     serverFailed(exit, dialog) {
-      const named = expected;
-      const last = dialog.buttons.length - 1;
-      if (named === null || !named.matches(exit)) {
-        failure ??= `server failed: ${dialog.message} (${JSON.stringify(exit)})`;
-        return last;
-      }
-      expected = null;
-      const seen = { what: named.what, exit, dialog, at: Date.now(), allowedOrigin: options.allowedOrigin() };
-      provoked.push(seen);
-      if (plan !== null) planChecks(seen);
-      named.beforeAnswer?.();
-      if (named.answer === "quit") return last;
-      const restart = dialog.buttons.indexOf("다시 시작");
-      if (restart === -1) failure ??= `${named.what}: its dialog offers no 다시 시작 (${dialog.buttons.join(", ")})`;
-      return restart === -1 ? last : restart;
+      // The ledger answers: 종료 for any failure but the named one, which is recorded and checked first.
+      return ledger.answer(exit, dialog, (named) => {
+        const seen = { what: named.what, exit, dialog, at: Date.now(), allowedOrigin: options.allowedOrigin() };
+        provoked.push(seen);
+        if (plan !== null) planChecks(seen);
+      });
     },
     serverStopped(exit) {
       stopExit = exit;
@@ -933,7 +932,8 @@ export function startSmoke(options: {
       } else {
         check("the quit's stop ended the server (exit 0)", stopExit?.code === 0, stopExit);
       }
-      check("every failure the smoke named arrived", expected === null, expected?.what);
+      const missing = ledger.finish();
+      check("every failure the smoke named arrived", missing === null, missing ?? undefined);
       report();
     },
   };

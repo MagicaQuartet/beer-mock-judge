@@ -1,6 +1,8 @@
 // What the CI smoke (smoke.ts, inside the app) and its drivers
-// (desktop/smoke/*.mjs, through build/smoke-lib.js) judge, kept free of
-// Electron so it is unit-tested (#123).
+// (desktop/smoke/*.mjs, through build/smoke-lib.js) judge, and the smoke's own
+// fail-closed bookkeeping (`FailureLedger`), kept free of Electron so it is
+// unit-tested (#123).
+import type { UnaskedExit } from "./exit-dialog";
 
 /**
  * The file a driver writes in the smoke folder to name the server failure it
@@ -10,8 +12,13 @@
  */
 export const SMOKE_PLAN_FILE = "smoke-expect.json";
 
-/** The exits a driver may plant: the entry's own refusals (README "Exit codes"). */
-const PLANNABLE_EXITS = [20, 21, 22, 23, 24, 25];
+/**
+ * The exits a driver may plant: the entry's refusals whose dialog offers only
+ * 종료 (exit-dialog.ts, `restart: false`), which is what the smoke checks a
+ * planted failure's dialog for. 22, 24 and 25 offer 다시 시작 too, and 23
+ * shows no dialog until every port has failed (README "Exit codes").
+ */
+const PLANNABLE_EXITS = [20, 21];
 
 export type SmokePlan = { serverFailure: number };
 
@@ -118,4 +125,79 @@ export function daclProblems(sddl: string, userSid: string, resolved: ResolvedSi
   if (index !== resolved.aces.length) problems.push(`the SDDL has ${index} ACE(s), Windows read ${resolved.aces.length}`);
   if (rest !== "" && !rest.startsWith("S:")) problems.push(`unread after the DACL: ${rest.slice(0, 80)}`);
   return problems;
+}
+
+/** A failure the smoke provokes: keyed by its exit, used once, answered as named. */
+export type ExpectedFailure = {
+  what: string;
+  matches(exit: UnaskedExit): boolean;
+  answer: "restart" | "quit";
+  /** Runs just before the answer: what caused the failure is released before 다시 시작. */
+  beforeAnswer?(): void;
+};
+
+/**
+ * The smoke's own fail-closed bookkeeping (smoke.ts): the run's first
+ * failure, and the one server failure it names before provoking it. Any other
+ * server failure fails the run and is answered 종료 (the last button); a named
+ * one matches once (a repeat fails), and is answered as named, where a
+ * 다시 시작 its dialog doesn't offer fails the run; a named one still pending
+ * at the quit fails it too.
+ */
+export class FailureLedger {
+  private first: string | null = null;
+  private named: ExpectedFailure | null = null;
+
+  /** The run's first failure, or null. */
+  get failure(): string | null {
+    return this.first;
+  }
+
+  /** Records a failure of the run; the first one is kept. */
+  fail(reason: string): void {
+    this.first ??= reason;
+  }
+
+  /** Names the failure the next step provokes. Throws while another is named: one at a time. */
+  expect(failure: ExpectedFailure): void {
+    if (this.named !== null) throw new Error(`a failure is already expected: ${this.named.what}`);
+    this.named = failure;
+  }
+
+  /**
+   * A server failure and its dialog: the index of the button to press. For
+   * the named failure, `seen` runs first (the smoke records it and checks its
+   * dialog), then its `beforeAnswer`; either throwing fails the run.
+   */
+  answer(exit: UnaskedExit, dialog: { message: string; buttons: readonly string[] }, seen: (named: ExpectedFailure) => void = () => {}): number {
+    const last = dialog.buttons.length - 1;
+    const named = this.named;
+    if (named === null || !named.matches(exit)) {
+      this.fail(`server failed: ${dialog.message} (${JSON.stringify(exit)})`);
+      return last;
+    }
+    this.named = null;
+    for (const step of [() => seen(named), () => named.beforeAnswer?.()]) {
+      try {
+        step();
+      } catch (error) {
+        this.fail(`${named.what}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (named.answer === "quit") return last;
+    const restart = dialog.buttons.indexOf("다시 시작");
+    if (restart === -1) {
+      this.fail(`${named.what}: its dialog offers no 다시 시작 (${dialog.buttons.join(", ")})`);
+      return last;
+    }
+    return restart;
+  }
+
+  /** At the quit: a named failure that never came fails the run. Its name, or null when none is pending. */
+  finish(): string | null {
+    const named = this.named;
+    if (named === null) return null;
+    this.fail(`${named.what} never came`);
+    return named.what;
+  }
 }
