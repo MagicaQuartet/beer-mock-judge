@@ -16,9 +16,14 @@
 //   them (the on-disk letter case and Unicode form; the JS `realpathSync`
 //   keeps the typed ones), lower-cased, then NFC, matched on a separator
 //   boundary, so `BeerMockJudge2` is not inside `BeerMockJudge`.
-// Fail closed: anything it can't read gives "unchecked", never a pass. Only a
-// root that doesn't exist (ENOENT) is let through without an identity, and is
-// still compared as text.
+// A root that doesn't exist yet (ENOENT) has no identity of its own, yet a
+// candidate that doesn't exist either (the smoke's folder on a first run) can
+// still be a spelling of it, such as its firmlink spelling. So such a root is
+// anchored on its nearest existing folder's identity, with the missing rest of
+// its path: the walk refuses a candidate that reaches that identity with the
+// rest of its own path starting with those parts (as text). It is compared as
+// text as well.
+// Fail closed: anything it can't read gives "unchecked", never a pass.
 import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 
@@ -72,11 +77,37 @@ export function insideByText(folder: string, root: string, pathImpl: path.Platfo
   return f.startsWith(r.endsWith(pathImpl.sep) ? r : `${r}${pathImpl.sep}`);
 }
 
-/** `dir` and each folder above it, up to the root. */
-function ancestorsOf(dir: string, pathImpl: path.PlatformPath): string[] {
-  const list = [dir];
-  for (let parent = pathImpl.dirname(dir); parent !== list[list.length - 1]; parent = pathImpl.dirname(parent)) list.push(parent);
-  return list;
+/** One part of a path as text: lower-cased, then NFC (as `textKey`). */
+function partKey(part: string): string {
+  return part.toLowerCase().normalize("NFC");
+}
+
+/** Whether `parts` starts with `prefix`, part by part, compared as `partKey`. */
+function startsWithParts(parts: readonly string[], prefix: readonly string[]): boolean {
+  return prefix.length <= parts.length && prefix.every((part, i) => partKey(part) === partKey(parts[i]));
+}
+
+/** A root that doesn't exist yet: its nearest existing folder's identity, and the parts of the root's path below that folder. */
+type Anchor = { id: Identity; rest: string[] };
+
+/**
+ * The anchor of `root`, which doesn't exist: walks up past missing parts
+ * (ENOENT, ENOTDIR) to the first folder that exists. Any other error is
+ * thrown, as is a path none of whose folders exist.
+ */
+function anchorOf(root: string, fs: IdentityFs, pathImpl: path.PlatformPath): Anchor {
+  const rest = [pathImpl.basename(root)];
+  let current = pathImpl.dirname(root);
+  for (;;) {
+    try {
+      return { id: fs.stat(current), rest };
+    } catch (error) {
+      const parent = pathImpl.dirname(current);
+      if (!isMissing(error) || parent === current) throw error;
+      rest.unshift(pathImpl.basename(current));
+      current = parent;
+    }
+  }
 }
 
 /**
@@ -131,17 +162,20 @@ export function folderInside(folder: string, roots: readonly string[], fs: Ident
     return unchecked(given, error);
   }
 
-  const known: Array<{ root: string; id: Identity | null; texts: string[] }> = [];
+  // A root that exists has its identity; one that doesn't (ENOENT only) has an
+  // anchor instead, since a candidate that doesn't exist either may be a
+  // spelling of it that no text matches (a firmlink above it).
+  const known: Array<{ root: string; id: Identity | null; anchor: Anchor | null; texts: string[] }> = [];
   for (const root of roots) {
     let id: Identity | null = null;
     try {
       id = fs.stat(root);
     } catch (error) {
-      // Nothing that exists can be inside a root that doesn't; its text is still compared.
       if (codeOf(error) !== "ENOENT") return unchecked(root, error);
     }
     try {
-      known.push({ root, id, texts: [root, id === null ? realPathOfNearest(root, fs, p) : fs.realpath(root)] });
+      const anchor = id === null ? anchorOf(root, fs, p) : null;
+      known.push({ root, id, anchor, texts: [root, id === null ? realPathOfNearest(root, fs, p) : fs.realpath(root)] });
     } catch (error) {
       return unchecked(root, error);
     }
@@ -153,16 +187,26 @@ export function folderInside(folder: string, roots: readonly string[], fs: Ident
   }
 
   for (const start of [given, real]) {
-    for (const ancestor of ancestorsOf(start, p)) {
-      let id: Identity;
+    // `below`: the parts of `start` under the folder being looked at.
+    const below: string[] = [];
+    for (let at = start; ; ) {
+      let id: Identity | null = null;
       try {
-        id = fs.stat(ancestor);
+        id = fs.stat(at);
       } catch (error) {
-        if (mayBeMissing && isMissing(error)) continue;
-        return unchecked(ancestor, error);
+        if (!(mayBeMissing && isMissing(error))) return unchecked(at, error);
       }
-      const hit = known.find((k) => k.id !== null && sameIdentity(id, k.id));
-      if (hit) return { kind: "inside", root: hit.root };
+      if (id !== null) {
+        const here = id;
+        const hit = known.find(
+          (k) => (k.id !== null && sameIdentity(here, k.id)) || (k.anchor !== null && sameIdentity(here, k.anchor.id) && startsWithParts(below, k.anchor.rest)),
+        );
+        if (hit) return { kind: "inside", root: hit.root };
+      }
+      const parent = p.dirname(at);
+      if (parent === at) break;
+      below.unshift(p.basename(at));
+      at = parent;
     }
   }
   return null;

@@ -68,6 +68,21 @@ describe("smokeDirProblem (macOS paths)", () => {
     expect(problem("/private/tmp/link", fs)).toContain("is refused: the smoke would keep its files in /private/tmp/link/BeerMockJudge");
   });
 
+  it("refuses the app data folder's firmlink spelling while the real folder doesn't exist yet", () => {
+    // realpath keeps a /System/Volumes/Data spelling as given, and stat sees the folder it names.
+    const firm = "/System/Volumes/Data";
+    const base = fakeFs([appData, "/private/tmp"], path.posix);
+    const unfirm = (at: string) => (at.startsWith(`${firm}/`) ? at.slice(firm.length) : at);
+    const fs: IdentityFs = {
+      stat: (at) => base.stat(unfirm(at)),
+      realpath: (at) => (unfirm(at) === at ? base.realpath(at) : (base.stat(unfirm(at)), at)),
+    };
+    expect(problem(`${firm}${appData}`, fs)).toBe(
+      `BEER_MOCK_JUDGE_SMOKE_DIR is refused: the smoke would keep its files in ${firm}${real()}, which is the app's real data folder (${real()}) or inside it. Use another folder.`,
+    );
+    expect(problem(`${firm}/private/tmp`, fs)).toBeNull();
+  });
+
   it("refuses when the real folder can't be named or the path can't be checked", () => {
     const fs = fakeFs([appData], path.posix);
     expect(

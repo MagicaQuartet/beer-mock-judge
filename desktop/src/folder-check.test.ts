@@ -105,6 +105,42 @@ describe("folderInside with a fake file system", () => {
     expect(folderInside(link, [SERVER], fs, { path: path.posix })).toEqual({ kind: "inside", root: SERVER });
   });
 
+  it("refuses by the given path's text alone: a link inside a root whose real path is elsewhere (no inode numbers)", () => {
+    const fs = fakeFs({ [USER_DATA]: { id: [1, 0] }, [`${USER_DATA}/link`]: { id: [1, 0], real: "/tmp/elsewhere" }, "/tmp/elsewhere": { id: [1, 0] } });
+    expect(folderInside(`${USER_DATA}/link`, [USER_DATA], fs, { path: path.posix })).toEqual({ kind: "inside", root: USER_DATA });
+  });
+
+  it("refuses by a missing root's real-path text alone: /link/BeerMockJudge, whose /link leads to /real, and the candidate /real/BeerMockJudge (no inode numbers)", () => {
+    const fs = fakeFs({ "/link": { id: [1, 0], real: "/real" }, "/real": { id: [1, 0] } });
+    expect(folderInside("/real/BeerMockJudge", ["/link/BeerMockJudge"], fs, { mayBeMissing: true, path: path.posix })).toEqual({
+      kind: "inside",
+      root: "/link/BeerMockJudge",
+    });
+  });
+
+  it("anchors a root that doesn't exist yet on its nearest existing folder: a firmlink spelling of it, missing too, is refused", () => {
+    // The smoke's folder on a first run: the real folder doesn't exist, and realpath keeps the
+    // /System/Volumes/Data spelling, so neither the root's identity nor any text can see it.
+    const appData = "/Users/me/Library/Application Support";
+    const spelled = `/System/Volumes/Data${appData}`;
+    const fs = fakeFs({ [appData]: { id: [1, 50] }, [spelled]: { id: [1, 50] } });
+    const check = (candidate: string, roots = [USER_DATA], files = fs) => folderInside(candidate, roots, files, { mayBeMissing: true, path: path.posix });
+    expect(insideByText(`${spelled}/BeerMockJudge`, USER_DATA, path.posix)).toBe(false);
+    expect(check(`${spelled}/BeerMockJudge`)).toEqual({ kind: "inside", root: USER_DATA });
+    expect(check(`${spelled}/beermockjudge/data`)).toEqual({ kind: "inside", root: USER_DATA });
+    expect(check(`${spelled}/BeerMockJudge2`)).toBeNull();
+    expect(check(`${spelled}/Other/BeerMockJudge`)).toBeNull();
+    expect(check(spelled)).toBeNull();
+    // Without the shared identity nothing else would catch it.
+    const other = fakeFs({ [appData]: { id: [1, 50] }, [spelled]: { id: [1, 51] } });
+    expect(check(`${spelled}/BeerMockJudge`, [USER_DATA], other)).toBeNull();
+    // Two parts missing: the anchor is the nearest folder that exists, with both parts below it.
+    const library = "/Users/me/Library";
+    const deep = fakeFs({ [library]: { id: [1, 40] }, [`/System/Volumes/Data${library}`]: { id: [1, 40] } });
+    expect(check(`/System/Volumes/Data${USER_DATA}`, [USER_DATA], deep)).toEqual({ kind: "inside", root: USER_DATA });
+    expect(check(`/System/Volumes/Data${library}/Application Support/Other`, [USER_DATA], deep)).toBeNull();
+  });
+
   it("refuses by the real path's identity walk: a link into Resources/server/public whose real path is a firmlink spelling", () => {
     const link = "/Users/me/Downloads/link";
     const realSpelled = `/System/Volumes/Data${SERVER}/public`;
@@ -150,7 +186,7 @@ describe("folderInside with a fake file system", () => {
     });
   });
 
-  it("skips only a root that doesn't exist (ENOENT), and still compares its text", () => {
+  it("passes a folder elsewhere when a root doesn't exist (ENOENT), and still compares that root's text", () => {
     const fs = fakeFs({ "/Users/me/Downloads/x": {}, "/Users/me/Library/Application Support": {} });
     expect(folderInside("/Users/me/Downloads/x", [USER_DATA], fs, { path: path.posix })).toBeNull();
     // Neither exists yet (a first run): the smoke's folder spelled as the real one is still refused.
@@ -226,5 +262,13 @@ describe.skipIf(process.platform === "win32")("folderInside on the real file sys
     expect(nodeIdentityFs.realpath(spelled)).toBe(spelled);
     expect(insideByText(spelled, userData)).toBe(false);
     expect(folderInside(spelled, roots(), nodeIdentityFs)).toEqual({ kind: "inside", root: userData });
+  });
+
+  it.runIf(process.platform === "darwin")("refuses the firmlink spelling of a root that doesn't exist yet, missing too, by the root's nearest existing folder", () => {
+    const missingRoot = path.join(dir, "Downloads", "BeerMockJudge");
+    const spelled = path.join("/System/Volumes/Data", missingRoot);
+    expect(insideByText(spelled, missingRoot)).toBe(false);
+    expect(folderInside(spelled, [missingRoot], nodeIdentityFs, { mayBeMissing: true })).toEqual({ kind: "inside", root: missingRoot });
+    expect(folderInside(path.join("/System/Volumes/Data", dir, "Downloads", "Other"), [missingRoot], nodeIdentityFs, { mayBeMissing: true })).toBeNull();
   });
 });
