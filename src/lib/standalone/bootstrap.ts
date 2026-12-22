@@ -8,7 +8,7 @@ import path from "node:path";
 import { type BackupFs, pruneBackups } from "@/lib/migrations/backups";
 import { type MigrateDb, MigrationRefusal, migrateDatabase, readMigrations } from "@/lib/migrations/runner";
 import { seedStyles } from "@/lib/styles/db";
-import { vacuumDatabase } from "@/lib/vacuum";
+import { vacuumDatabase, vacuumErrorMessage } from "@/lib/vacuum";
 
 export type BootstrapResult = {
   /** Migrations applied by this start, in order. */
@@ -21,8 +21,10 @@ export type BootstrapResult = {
   prunedBackups: number;
   /** Old copies the retention rule couldn't delete (retried at the next start). */
   unprunedBackups: string[];
-  /** This start's VACUUM failed (retried at the next start; the start goes on). */
-  vacuumFailed: boolean;
+  /** SQLite's message when this start's VACUUM failed (retried at the next start; the start goes on), else null. */
+  vacuumError: string | null;
+  /** A stop asked for while starting came before the VACUUM, so it didn't run (the next start runs it). */
+  vacuumSkipped: boolean;
 };
 
 /**
@@ -45,7 +47,10 @@ export type BootstrapResult = {
  * Last, every start VACUUMs (`vacuumDatabase`, #93), so what an account
  * deletion's own VACUUM couldn't remove (it failed, or the server stopped
  * first), and rows deleted before #93, don't stay in the file's free space.
- * Best effort: a failure is reported in the result, never refuses the start.
+ * Best effort: a failure is reported in the result (SQLite's message), never
+ * refuses the start. Its time grows with the file (about 5 ms per MB on an
+ * Apple M1 Max), so a stop asked for by then (`stopRequested`) skips it; one
+ * that comes while it runs waits for it.
  */
 export async function bootstrapDatabase(
   db: MigrateDb,
@@ -55,6 +60,8 @@ export async function bootstrapDatabase(
     now?: () => Date;
     fs?: BackupFs;
     checkOpened?: (openedFile: string) => string | null;
+    /** Whether a stop was asked for while starting (the entry's `stopRequested`): then the VACUUM is skipped. */
+    stopRequested?: () => boolean | Promise<boolean>;
   },
 ): Promise<BootstrapResult> {
   const { databaseFile, fs, checkOpened } = options;
@@ -72,7 +79,9 @@ export async function bootstrapDatabase(
   const after = backupFile ? pruneBackups(databaseFile, now(), { justMade: backupFile, fs }) : { deleted: [], failed: [] };
   // Idempotent, so it runs every start: an app update that changes the style data takes effect.
   const styles = await seedStyles(db);
-  const vacuum = await vacuumDatabase(db);
+  // After migrating, so it also removes what a migration deleted or rewrote.
+  const vacuumSkipped = options.stopRequested ? await options.stopRequested() : false;
+  const vacuum = vacuumSkipped ? null : await vacuumDatabase(db);
   const unpruned = [...new Set([...before.failed, ...after.failed])].filter((file) => !after.deleted.includes(file));
   return {
     applied,
@@ -80,7 +89,8 @@ export async function bootstrapDatabase(
     styles,
     prunedBackups: before.deleted.length + after.deleted.length,
     unprunedBackups: unpruned,
-    vacuumFailed: !vacuum.ok,
+    vacuumError: vacuum && !vacuum.ok ? vacuumErrorMessage(vacuum.error) : null,
+    vacuumSkipped,
   };
 }
 
@@ -96,8 +106,8 @@ export function bootstrapSummary(result: BootstrapResult): string {
   if (result.unprunedBackups.length > 0) {
     line += ` 오래된 백업 ${result.unprunedBackups.length}개를 지우지 못했습니다(다음 시작 때 다시 시도합니다).`;
   }
-  if (result.vacuumFailed) {
-    line += " 삭제된 정보가 파일에 남지 않게 하는 정리(VACUUM)를 하지 못했습니다(다음 시작 때 다시 시도합니다).";
+  if (result.vacuumError !== null) {
+    line += ` 삭제된 정보가 파일에 남지 않게 하는 정리(VACUUM)를 하지 못했습니다(다음 시작 때 다시 시도합니다): ${result.vacuumError}.`;
   }
   return line;
 }

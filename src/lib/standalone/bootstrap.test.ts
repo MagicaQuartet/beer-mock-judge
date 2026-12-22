@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -42,7 +42,8 @@ describe("bootstrapDatabase", () => {
         styles: BJCP_2021_STYLES.length,
         prunedBackups: 0,
         unprunedBackups: [],
-        vacuumFailed: false,
+        vacuumError: null,
+        vacuumSkipped: false,
       });
       expect(existsSync(env.databaseFile)).toBe(true);
       expect(await db.style.count()).toBe(BJCP_2021_STYLES.length);
@@ -261,7 +262,91 @@ describe("bootstrapDatabase: VACUUM at every start (#93)", () => {
     try {
       const leftover = await deletedRowLeftIn(db, databaseFile);
       const result = await bootstrapDatabase(db, { databaseFile, migrationsDir: MIGRATIONS_DIR, now: () => now });
-      expect(result).toMatchObject({ applied: [], backupFile: null, vacuumFailed: false });
+      expect(result).toMatchObject({ applied: [], backupFile: null, vacuumError: null, vacuumSkipped: false });
+      expect(readFileSync(databaseFile).includes(leftover)).toBe(false);
+    } finally {
+      await db.$disconnect();
+    }
+  });
+
+  // An update to a shorter value leaves the old value's start inside its page, with no page on the
+  // free list: a start that VACUUMed only when `PRAGMA freelist_count` > 0 would keep it.
+  it("rewrites the file at a start with nothing to migrate when no page is free, so an update's in-page leftover doesn't survive it", async () => {
+    const { databaseFile, db } = await started();
+    try {
+      const value = `edited${randomBytes(8).toString("hex")}`;
+      await db.$executeRaw`INSERT INTO "User" ("id", "username", "passwordHash", "adultAttestedAt") VALUES ('e1', ${value + "x".repeat(200 - value.length)}, 'x', 0)`;
+      await db.$executeRaw`UPDATE "User" SET "username" = 'ok' WHERE "id" = 'e1'`;
+      // Positive control: in the file, and no free page.
+      expect(readFileSync(databaseFile).includes(value)).toBe(true);
+      expect(await db.$queryRaw`PRAGMA freelist_count`).toEqual([{ freelist_count: BigInt(0) }]);
+
+      const result = await bootstrapDatabase(db, { databaseFile, migrationsDir: MIGRATIONS_DIR, now: () => now });
+
+      expect(result).toMatchObject({ applied: [], vacuumError: null, vacuumSkipped: false });
+      expect(readFileSync(databaseFile).includes(value)).toBe(false);
+    } finally {
+      await db.$disconnect();
+    }
+  });
+
+  it("VACUUMs after migrating, so what a migration deletes doesn't stay in the file either", async () => {
+    const { databaseFile, db } = await started();
+    try {
+      // The bundled migrations plus one that deletes a row: a plain delete, no secure_delete.
+      const migrationsDir = tempDir();
+      for (const migration of MIGRATIONS) {
+        mkdirSync(path.join(migrationsDir, migration.name));
+        writeFileSync(path.join(migrationsDir, migration.name, "migration.sql"), migration.sql);
+      }
+      mkdirSync(path.join(migrationsDir, "29991231000000_delete_a_member"));
+      writeFileSync(path.join(migrationsDir, "29991231000000_delete_a_member", "migration.sql"), `DELETE FROM "User" WHERE "id" = 'm1';\n`);
+      const value = `migrated${randomBytes(8).toString("hex")}`;
+      await db.$executeRaw`INSERT INTO "User" ("id", "username", "passwordHash", "adultAttestedAt") VALUES ('m1', ${"가".repeat(3000) + value}, 'x', 0)`;
+      let atVacuum: { members: number; inFile: boolean } | null = null;
+      const watched: MigrateDb = {
+        $queryRaw: db.$queryRaw.bind(db),
+        $transaction: db.$transaction.bind(db) as MigrateDb["$transaction"],
+        $executeRaw: (async (query: TemplateStringsArray, ...values: unknown[]) => {
+          if (query.join("?") === "VACUUM") {
+            const rows = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM "User" WHERE "id" = 'm1'`;
+            atVacuum = { members: Number(rows[0].n), inFile: readFileSync(databaseFile).includes(value) };
+          }
+          return db.$executeRaw(query, ...values);
+        }) as MigrateDb["$executeRaw"],
+      };
+
+      const result = await bootstrapDatabase(watched, { databaseFile, migrationsDir, now: () => now });
+
+      expect(result).toMatchObject({ applied: ["29991231000000_delete_a_member"], vacuumError: null });
+      // Positive control: when the VACUUM came, the migration had deleted the row and left its bytes.
+      expect(atVacuum).toEqual({ members: 0, inFile: true });
+      expect(readFileSync(databaseFile).includes(value)).toBe(false);
+    } finally {
+      await db.$disconnect();
+    }
+  });
+
+  it("skips the VACUUM when a stop was asked for by then, and the next start runs it", async () => {
+    const { databaseFile, db } = await started();
+    try {
+      const leftover = await deletedRowLeftIn(db, databaseFile);
+      let asked = 0;
+      const stopped = await bootstrapDatabase(db, {
+        databaseFile,
+        migrationsDir: MIGRATIONS_DIR,
+        now: () => now,
+        stopRequested: async () => {
+          asked++;
+          return true;
+        },
+      });
+      expect(asked).toBe(1);
+      expect(stopped).toMatchObject({ styles: BJCP_2021_STYLES.length, vacuumError: null, vacuumSkipped: true });
+      expect(readFileSync(databaseFile).includes(leftover)).toBe(true);
+
+      const next = await bootstrapDatabase(db, { databaseFile, migrationsDir: MIGRATIONS_DIR, now: () => now, stopRequested: () => false });
+      expect(next).toMatchObject({ vacuumError: null, vacuumSkipped: false });
       expect(readFileSync(databaseFile).includes(leftover)).toBe(false);
     } finally {
       await db.$disconnect();
@@ -275,7 +360,7 @@ describe("bootstrapDatabase: VACUUM at every start (#93)", () => {
       await db.$executeRaw`INSERT INTO "User" ("id", "username", "passwordHash", "adultAttestedAt") VALUES ('k1', ${kept}, 'x', 0)`;
       const leftover = await deletedRowLeftIn(db, databaseFile);
       const result = await bootstrapDatabase(db, { databaseFile, migrationsDir: MIGRATIONS_DIR, now: () => now });
-      expect(result).toMatchObject({ applied: NAMES.slice(3), backupFile: backupFilePath(databaseFile, now), vacuumFailed: false });
+      expect(result).toMatchObject({ applied: NAMES.slice(3), backupFile: backupFilePath(databaseFile, now), vacuumError: null });
       // The copy is `VACUUM INTO`: live rows only, as it always was.
       const copy = readFileSync(backupFilePath(databaseFile, now));
       expect([copy.includes(kept), copy.includes(leftover)]).toEqual([true, false]);
@@ -297,19 +382,22 @@ describe("bootstrapDatabase: VACUUM at every start (#93)", () => {
         $executeRaw: ((query: TemplateStringsArray, ...values: unknown[]) => {
           if (query.join("?") !== "VACUUM") return db.$executeRaw(query, ...values);
           vacuums.push("VACUUM");
-          return Promise.reject(new Error("Raw query failed. Code: `13`. Message: `database or disk is full`"));
+          // The shape Prisma gives a raw query on SQLITE_FULL (run, #93).
+          const full = new Error("\nInvalid `prisma.$executeRaw()` invocation:\n\n\nRaw query failed. Code: `13`. Message: `database or disk is full`");
+          return Promise.reject(Object.assign(full, { code: "P2010", meta: { code: "13", message: "database or disk is full" } }));
         }) as MigrateDb["$executeRaw"],
       };
       const failed = await bootstrapDatabase(fullDisk, { databaseFile, migrationsDir: MIGRATIONS_DIR, now: () => now });
       expect(vacuums).toEqual(["VACUUM"]);
-      expect(failed).toMatchObject({ applied: [], styles: BJCP_2021_STYLES.length, vacuumFailed: true });
+      expect(failed).toMatchObject({ applied: [], styles: BJCP_2021_STYLES.length, vacuumError: "database or disk is full" });
+      // SQLite's own message, so whoever reads the log knows what to fix.
       expect(bootstrapSummary(failed)).toMatch(
-        / 삭제된 정보가 파일에 남지 않게 하는 정리\(VACUUM\)를 하지 못했습니다\(다음 시작 때 다시 시도합니다\)\.$/,
+        / 삭제된 정보가 파일에 남지 않게 하는 정리\(VACUUM\)를 하지 못했습니다\(다음 시작 때 다시 시도합니다\): database or disk is full\.$/,
       );
       expect(readFileSync(databaseFile).includes(leftover)).toBe(true);
 
       const next = await bootstrapDatabase(db, { databaseFile, migrationsDir: MIGRATIONS_DIR, now: () => now });
-      expect(next).toMatchObject({ vacuumFailed: false });
+      expect(next).toMatchObject({ vacuumError: null });
       expect(readFileSync(databaseFile).includes(leftover)).toBe(false);
     } finally {
       await db.$disconnect();
@@ -318,7 +406,7 @@ describe("bootstrapDatabase: VACUUM at every start (#93)", () => {
 });
 
 describe("bootstrapSummary", () => {
-  const base = { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [], vacuumFailed: false };
+  const base = { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [], vacuumError: null, vacuumSkipped: false };
 
   it("says what the start did", () => {
     expect(bootstrapSummary(base)).toBe("데이터베이스 준비 완료: 마이그레이션 없음(최신 상태), 스타일 108개.");
@@ -334,10 +422,10 @@ describe("bootstrapSummary", () => {
     );
   });
 
-  it("says when the VACUUM failed (#93)", () => {
-    expect(bootstrapSummary({ ...base, vacuumFailed: true })).toBe(
+  it("says when the VACUUM failed, with SQLite's message (#93)", () => {
+    expect(bootstrapSummary({ ...base, vacuumError: "database or disk is full" })).toBe(
       "데이터베이스 준비 완료: 마이그레이션 없음(최신 상태), 스타일 108개. " +
-        "삭제된 정보가 파일에 남지 않게 하는 정리(VACUUM)를 하지 못했습니다(다음 시작 때 다시 시도합니다).",
+        "삭제된 정보가 파일에 남지 않게 하는 정리(VACUUM)를 하지 못했습니다(다음 시작 때 다시 시도합니다): database or disk is full.",
     );
   });
 });
