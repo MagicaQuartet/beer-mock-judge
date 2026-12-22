@@ -50,7 +50,7 @@ import { portCandidates } from "./ports";
 import { RELOAD_BUTTONS, RELOAD_CANCEL, RELOAD_DETAIL, RELOAD_MESSAGE, RELOAD_PROCEED, STARTING_MESSAGE, WindowPages } from "./recovery";
 import { buildServerEnv, serverExecArgv, serverForkOptions } from "./server-env";
 import { loadSettings } from "./settings";
-import { KEEP_WAITING, SLOW_START_HINT, SlowServer, slowDelays } from "./slow-server";
+import { SLOW_START_HINT, slowPromptBox, SlowServer, slowDelays } from "./slow-server";
 import { type FailureDialog, startSmoke, type SmokeHooks } from "./smoke";
 import { SMOKE_DIR_REFUSED_EXIT, smokeDirFrom, smokeDirProblem, smokeUserData } from "./smoke-dir";
 import { ServerSupervisor } from "./supervisor";
@@ -193,31 +193,24 @@ function openExternal(url: string): void {
  * The splash's hint and the questions of a slow start or stop (slow-server.ts),
  * with the smoke's shorter delays only under BEER_MOCK_JUDGE_SMOKE_DIR. The
  * smoke answers the questions itself; never a kill unless it answers 강제 종료.
+ * One call per event (`slow.start`, `slow.events`, `slow.stop`), each pairing
+ * its own begin and end; the box and its Enter and Esc answers are
+ * `slowPromptBox`'s.
  */
-const slow = new SlowServer(
+const slow: SlowServer = new SlowServer(
   {
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
     showHint: () => pages.showStatus(STARTING_MESSAGE, SLOW_START_HINT),
-    ask: (prompt) =>
-      smoke
-        ? Promise.resolve(smoke.slowPrompt(prompt))
-        : messageBox({
-            type: "question",
-            title: APP_NAME,
-            message: prompt.message,
-            detail: prompt.detail,
-            buttons: [...prompt.buttons],
-            defaultId: KEEP_WAITING,
-            cancelId: KEEP_WAITING,
-          }),
+    ask: (prompt) => (smoke ? Promise.resolve(smoke.slowPrompt(prompt)) : messageBox({ title: APP_NAME, ...slowPromptBox(prompt) })),
     quit: () => app.quit(),
     kill: () => supervisor.kill(),
+    serverState: () => supervisor.state,
   },
   slowDelays(smokeDir),
 );
 
-const supervisor = new ServerSupervisor(
+const supervisor: ServerSupervisor = new ServerSupervisor(
   {
     spawn(port) {
       prepareFolders(paths, fs, process.platform);
@@ -231,9 +224,9 @@ const supervisor = new ServerSupervisor(
     clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
     killAfterMs: KILL_AFTER_MS,
   },
-  {
+  // `slow.events` ends a start's hint and questions before `ready` and `failed`.
+  slow.events({
     ready(ready) {
-      slow.startEnded();
       // Origins only: a page path can hold an invite code.
       event(`서버 준비: ${ready.local} (HTTPS PORT ${ready.port}, 인증서 ${ready.regenerated ? "새로 만듦" : "유지"})`);
       // Every start comes here: the first, a restart, a backup's and a crash's "다시 시작".
@@ -241,7 +234,6 @@ const supervisor = new ServerSupervisor(
       smoke?.serverReady(ready);
     },
     failed(exit, context) {
-      slow.startEnded();
       // First: the page to come back to after "다시 시작" (recovery.ts).
       pages.serverGone();
       if (quitState !== "running") return;
@@ -275,7 +267,7 @@ const supervisor = new ServerSupervisor(
       event(`서버 종료 확인 (${exit.signal ?? `코드 ${exit.code}`}${exit.killedByUs ? ", 강제 종료" : ""})`);
       smoke?.serverStopped(exit);
     },
-  },
+  }),
 );
 
 /**
@@ -300,17 +292,16 @@ function startServer(): void {
     },
   });
   pages.showStatus(STARTING_MESSAGE);
-  slow.starting();
-  supervisor.start(portCandidates(settings.port));
+  slow.start(() => supervisor.start(portCandidates(settings.port)));
 }
 
 /** Stops the server and waits for its exit, offering "강제 종료" every 3 minutes, never killing on its own (slow-server.ts). */
 async function stopServer(reason: string): Promise<void> {
-  slow.stopping();
-  pages.serverGone();
-  pages.showStatus(reason);
-  await supervisor.stop();
-  slow.stopEnded();
+  await slow.stop(() => {
+    pages.serverGone();
+    pages.showStatus(reason);
+    return supervisor.stop();
+  });
 }
 
 /** Stop, then start on a new `local` port; the window comes back to the same page (§5 "Restart"). */
