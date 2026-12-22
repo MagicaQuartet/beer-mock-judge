@@ -44,7 +44,7 @@ import { createRotatingLog, homeRedactor, LOG_FILES, LOG_MAX_BYTES, logLine } fr
 import { APP_NAME, menuTemplate } from "./menu";
 import { navigationDecision, originOf, permissionAllowed } from "./navigation";
 import { statusPage, windowPreferences } from "./pages";
-import { appPaths, prepareFolders, timeMachineExclusions, userDataFolder } from "./paths";
+import { appPaths, prepareFolders, removeEarlierCookies, timeMachineExclusions, userDataFolder } from "./paths";
 import { portCandidates } from "./ports";
 import { RELOAD_BUTTONS, RELOAD_CANCEL, RELOAD_DETAIL, RELOAD_MESSAGE, RELOAD_PROCEED, STARTING_MESSAGE, WindowPages } from "./recovery";
 import { buildServerEnv, serverExecArgv, serverForkOptions } from "./server-env";
@@ -73,9 +73,24 @@ if (smokeRefusal !== null) {
   app.exit(SMOKE_DIR_REFUSED_EXIT);
 }
 const userData = smokeDir ? smokeUserData(smokeDir) : realUserData();
-// Before `ready`, and before the single-instance lock, which is per userData.
-if (smokeRefusal === null) app.setPath("userData", userData);
 const paths = appPaths(userData);
+/** Why Chromium's session data couldn't have its own folder: main() stops on it, before `ready`. */
+let sessionDataError: unknown = null;
+if (smokeRefusal === null) {
+  // Before `ready`, and before the single-instance lock, which is per userData.
+  app.setPath("userData", userData);
+  // Before `ready` too: Electron reads it when it makes the default session. Chromium's session
+  // data, the session cookie among it, goes in its own folder, 0700 and excluded from Time Machine
+  // (paths.ts `sessionData`), never userData itself, where macOS's Chromium keeps the cookie
+  // otherwise. The folders are made first, owner-only before Chromium writes in them (and
+  // Electron's docs say setPath refuses a missing folder).
+  try {
+    prepareFolders(paths, fs, process.platform);
+    app.setPath("sessionData", paths.sessionData);
+  } catch (error) {
+    sessionDataError = error;
+  }
+}
 const devTools = !app.isPackaged;
 const serverDir = app.isPackaged ? path.join(process.resourcesPath, "server") : path.resolve(app.getAppPath(), "..", "dist", "server");
 const noticesFile = app.isPackaged
@@ -478,9 +493,8 @@ function createWindow(): BrowserWindow {
 /**
  * Excludes `timeMachineExclusions` from Time Machine (macOS), at every launch:
  * a sticky exclusion is an attribute on the folder, which a folder made again
- * doesn't have. Each is made first, since `tmutil` can't exclude a folder that
- * doesn't exist and on a first launch Chromium may not have made `Network/`
- * yet. No root needed.
+ * doesn't have. Each is made again if it went missing since `prepareFolders`,
+ * since `tmutil` can't exclude a folder that doesn't exist. No root needed.
  */
 function excludeFromTimeMachine(folders: string[]): void {
   if (process.platform !== "darwin") return;
@@ -498,13 +512,25 @@ function excludeFromTimeMachine(folders: string[]): void {
   }
 }
 
+/** An earlier version's cookie files (paths.ts `removeEarlierCookies`), with what was done in the log. */
+function removeOldCookies(): void {
+  const { removed, failed } = removeEarlierCookies(paths.userData, fs);
+  const name = (file: string) => path.relative(paths.userData, file);
+  if (removed.length > 0) event(`이전 버전이 남긴 로그인 쿠키 파일을 지웠습니다: ${removed.map(name).join(", ")}`);
+  for (const { file, code } of failed) event(`이전 버전이 남긴 로그인 쿠키 파일을 지우지 못했습니다: ${name(file)} (${code})`);
+}
+
 async function main(): Promise<void> {
+  // Never on Chromium's default, userData itself, which Time Machine backs up: the start-failure
+  // dialog instead (below), before `ready`.
+  if (sessionDataError !== null) throw sessionDataError;
   await app.whenReady();
-  prepareFolders(paths, fs, process.platform);
+  // The folders were made before `ready` (above), and are made again before every fork.
   // A backup cut short leaves a full copy in the app folder (writeBackup).
   removeBackupWork(paths.userData);
   excludeFromTimeMachine(timeMachineExclusions(paths));
   event(`맥주 모의 심사 ${app.getVersion()} 시작 (Electron ${process.versions.electron}, Node.js ${process.versions.node})`);
+  removeOldCookies();
 
   const ses = session.defaultSession;
   // In the same turn as this first access, on every launch: the Session

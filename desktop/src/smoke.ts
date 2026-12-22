@@ -15,7 +15,7 @@ import { execFile, fork } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { BrowserWindow, Menu, type MenuItem, session } from "electron";
+import { app, BrowserWindow, Menu, type MenuItem, session } from "electron";
 import { BACKUP_WORK_PREFIX, writeBackup } from "./backup";
 import type { BackupTargets, InstallLayout } from "./backup-target";
 import type { AppPaths } from "./paths";
@@ -69,6 +69,9 @@ function menuItem(items: MenuItem[], label: string): MenuItem | undefined {
   }
   return undefined;
 }
+
+/** Where Chromium keeps the cookie database below its profile folder: the top on macOS, `Network/` on Windows (CI run 51006799031). */
+const COOKIE_DATABASES = ["Cookies", path.join("Network", "Cookies")];
 
 /** The names in `folder`, or the error's code. */
 function namesIn(folder: string): string[] | string {
@@ -238,13 +241,28 @@ export function startSmoke(options: {
     const cookies = await session.defaultSession.cookies.get({ url: first.local, name: "session" });
     check("signed up (left /signup)", urlPath() !== "/signup", urlPath());
     check("session cookie is Secure and HttpOnly on http://127.0.0.1", cookies.length === 1 && cookies[0].secure === true && cookies[0].httpOnly === true, cookies.map((c) => ({ secure: c.secure, httpOnly: c.httpOnly, domain: c.domain })));
-    // The folder the app excludes from Time Machine (paths.ts `network`) must be where Chromium writes
-    // the cookie: the app makes Network/ itself, so a check of the folder alone can't show that.
+    // The folder the app excludes from Time Machine (paths.ts `sessionData`) must be where Chromium
+    // writes the cookie: the app makes the folder itself, so a check of the folder alone can't show
+    // that. None in userData or its Network/, where versions before session-data/ had it: the driver
+    // plants an earlier version's files there, which main.ts removes at launch.
     await session.defaultSession.cookies.flushStore();
+    check("Electron's sessionData is the app's session-data/ folder", app.getPath("sessionData") === paths.sessionData, {
+      sessionData: app.getPath("sessionData"),
+      expected: paths.sessionData,
+    });
+    const cookieDatabases = (folder: string) => COOKIE_DATABASES.filter((name) => existsSync(path.join(folder, name)));
+    const earlier = [...COOKIE_DATABASES, "Cookies-journal", path.join("Network", "Cookies-journal")].filter((name) => existsSync(path.join(paths.userData, name)));
     check(
-      "Chromium writes the session cookie to Network/Cookies, and no Cookies file to userData itself",
-      existsSync(path.join(paths.network, "Cookies")) && !existsSync(path.join(paths.userData, "Cookies")),
-      { network: namesIn(paths.network), userData: namesIn(paths.userData) },
+      "Chromium writes the session cookie in session-data/, and no cookie file is left in userData or userData/Network",
+      cookieDatabases(paths.sessionData).length > 0 && earlier.length === 0,
+      {
+        cookieDatabases: cookieDatabases(paths.sessionData),
+        leftInUserData: earlier,
+        sessionData: namesIn(paths.sessionData),
+        sessionDataNetwork: namesIn(path.join(paths.sessionData, "Network")),
+        userData: namesIn(paths.userData),
+        userDataNetwork: namesIn(path.join(paths.userData, "Network")),
+      },
     );
 
     // 4. A restart moves `local` to a new port; the login survives (cookies are per host).
@@ -351,21 +369,25 @@ export function startSmoke(options: {
     });
     check("the dead server's origin was dropped when it failed", killFailure !== null && killFailure.allowedOrigin === null, killFailure);
 
-    // 5e. Files: SQLite's temporary folder, Time Machine, the log's home folder.
+    // 5e. Files: SQLite's temporary folder, Chromium's session data, Time Machine, the log's home folder.
     if (process.platform !== "win32") {
-      const mode = (() => {
+      const modeOf = (folder: string) => {
         try {
-          return statSync(paths.sqliteTemp).mode & 0o777;
+          return statSync(folder).mode & 0o777;
         } catch (error) {
           return (error as NodeJS.ErrnoException).code ?? String(error);
         }
-      })();
-      check("SQLite's temporary folder (SQLITE_TMPDIR) exists in data/, 0700", mode === 0o700, { folder: paths.sqliteTemp, mode: typeof mode === "number" ? mode.toString(8) : mode });
+      };
+      const shown = (mode: number | string) => (typeof mode === "number" ? mode.toString(8) : mode);
+      const mode = modeOf(paths.sqliteTemp);
+      check("SQLite's temporary folder (SQLITE_TMPDIR) exists in data/, 0700", mode === 0o700, { folder: paths.sqliteTemp, mode: shown(mode) });
+      const sessionMode = modeOf(paths.sessionData);
+      check("Chromium's session-data/ is 0700", sessionMode === 0o700, { folder: paths.sessionData, mode: shown(sessionMode) });
     }
     if (process.platform === "darwin") {
       // `tmutil isexcluded` says [Excluded] for anything below an excluded folder, and the runner's
       // temporary folders may be one: the folder's own attribute is what the app set.
-      for (const folder of [paths.tls, paths.network]) {
+      for (const folder of [paths.tls, paths.sessionData]) {
         const answer = await tmutilExcluded(folder);
         const own = await ownExclusion(folder);
         check(`${path.basename(folder)}/ is excluded from Time Machine by its own attribute`, answer.startsWith("[Excluded]") && own, { tmutil: answer, ownAttribute: own });

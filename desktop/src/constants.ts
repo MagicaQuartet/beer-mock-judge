@@ -10,6 +10,9 @@ export const DATABASE_FILE = "beer-mock-judge.db";
 /** The server's SQLite temporary folder inside `data/` (`SQLITE_TMPDIR`). */
 export const SQLITE_TEMP_FOLDER = "sqlite-tmp";
 
+/** Chromium's session data inside the app folder (Electron's `sessionData`; paths.ts `sessionData`). */
+export const SESSION_DATA_FOLDER = "session-data";
+
 /** The settings file inside the app folder (port; #82 adds the interface and fingerprint). */
 export const SETTINGS_FILE = "settings.json";
 

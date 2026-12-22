@@ -1,5 +1,5 @@
 // Ports, settings, paths, the log, backup and the menu.
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +9,7 @@ import { PORT_MAX, PORT_MIN, PORT_TRIES } from "./constants";
 import { createRotatingLog, homeRedactor, rotatedName } from "./log";
 import { menuTemplate } from "./menu";
 import { statusPage } from "./pages";
-import { appPaths, prepareFolders, timeMachineExclusions, userDataFolder } from "./paths";
+import { appPaths, earlierCookieFiles, prepareFolders, removeEarlierCookies, timeMachineExclusions, userDataFolder } from "./paths";
 import { isAppPort, portCandidates, randomAppPort } from "./ports";
 import {
   pageToShow,
@@ -78,23 +78,130 @@ describe("paths (§5)", () => {
     }
   });
 
-  it("lays out data/ (with SQLite's temporary folder), tls/, Chromium's Network/ and logs/ beside settings.json", () => {
+  it("lays out data/ (with SQLite's temporary folder), tls/, Chromium's session-data/ and logs/ beside settings.json", () => {
     expect(appPaths("/u/BeerMockJudge", path.posix)).toEqual({
       userData: "/u/BeerMockJudge",
       data: "/u/BeerMockJudge/data",
       database: "/u/BeerMockJudge/data/beer-mock-judge.db",
       sqliteTemp: "/u/BeerMockJudge/data/sqlite-tmp",
       tls: "/u/BeerMockJudge/tls",
-      network: "/u/BeerMockJudge/Network",
+      sessionData: "/u/BeerMockJudge/session-data",
       logs: "/u/BeerMockJudge/logs",
       log: "/u/BeerMockJudge/logs/main.log",
       settings: "/u/BeerMockJudge/settings.json",
     });
   });
 
-  it("excludes the certificate folder and Chromium's Network/ (the session cookie) from Time Machine", () => {
+  // macOS's Chromium keeps the cookie database at its profile folder's top, not in Network/ (CI run
+  // 51006799031), so the whole of sessionData is excluded, never a folder inside it.
+  it("excludes the certificate folder and Chromium's session-data/ (the session cookie) from Time Machine", () => {
     const paths = appPaths("/u/BeerMockJudge", path.posix);
-    expect(timeMachineExclusions(paths)).toEqual(["/u/BeerMockJudge/tls", "/u/BeerMockJudge/Network"]);
+    expect(timeMachineExclusions(paths)).toEqual(["/u/BeerMockJudge/tls", "/u/BeerMockJudge/session-data"]);
+  });
+});
+
+describe("removeEarlierCookies", () => {
+  it("names the cookie database and its journal in userData and userData/Network, on macOS and Windows", () => {
+    expect(earlierCookieFiles("/u/BeerMockJudge", path.posix).sort()).toEqual(
+      ["/u/BeerMockJudge/Cookies", "/u/BeerMockJudge/Cookies-journal", "/u/BeerMockJudge/Network/Cookies", "/u/BeerMockJudge/Network/Cookies-journal"].sort(),
+    );
+    expect(earlierCookieFiles("C:\\Users\\김\\AppData\\Local\\BeerMockJudge", path.win32).sort()).toEqual(
+      [
+        "C:\\Users\\김\\AppData\\Local\\BeerMockJudge\\Cookies",
+        "C:\\Users\\김\\AppData\\Local\\BeerMockJudge\\Cookies-journal",
+        "C:\\Users\\김\\AppData\\Local\\BeerMockJudge\\Network\\Cookies",
+        "C:\\Users\\김\\AppData\\Local\\BeerMockJudge\\Network\\Cookies-journal",
+      ].sort(),
+    );
+  });
+
+  /** A userData with an earlier version's cookie files and the files around them that must stay. */
+  const earlierInstall = () => {
+    const paths = appPaths(path.join(mkdtempSync(path.join(os.tmpdir(), "beer-mock-judge-cookies-")), "BeerMockJudge"));
+    const kept = [
+      paths.database,
+      path.join(paths.userData, "Local Storage", "leveldb", "CURRENT"),
+      path.join(paths.userData, "Network", "NetworkDataMigrated"),
+      path.join(paths.userData, "Cookies-wal"),
+      path.join(paths.userData, "settings.json"),
+      // Today's cookie database, in session-data/ (macOS) and its Network/ (Windows).
+      path.join(paths.sessionData, "Cookies"),
+      path.join(paths.sessionData, "Cookies-journal"),
+      path.join(paths.sessionData, "Network", "Cookies"),
+    ];
+    for (const file of [...earlierCookieFiles(paths.userData), ...kept]) {
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, "x");
+    }
+    return { paths, kept };
+  };
+
+  it("removes those four files and nothing else, today's cookies in session-data/ included", () => {
+    const { paths, kept } = earlierInstall();
+    const result = removeEarlierCookies(paths.userData, fs);
+    expect(result.removed.sort()).toEqual(earlierCookieFiles(paths.userData).sort());
+    expect(result.failed).toEqual([]);
+    for (const file of earlierCookieFiles(paths.userData)) expect(existsSync(file), file).toBe(false);
+    for (const file of kept) expect(existsSync(file), file).toBe(true);
+    expect(readdirSync(path.join(paths.userData, "Network"))).toEqual(["NetworkDataMigrated"]);
+  });
+
+  it("does nothing, and reports nothing, where there is nothing to remove (a new install, a second launch)", () => {
+    const missing = path.join(mkdtempSync(path.join(os.tmpdir(), "beer-mock-judge-cookies-")), "BeerMockJudge");
+    expect(removeEarlierCookies(missing, fs)).toEqual({ removed: [], failed: [] });
+    const { paths } = earlierInstall();
+    removeEarlierCookies(paths.userData, fs);
+    expect(removeEarlierCookies(paths.userData, fs)).toEqual({ removed: [], failed: [] });
+  });
+
+  it("leaves a folder of that name, with what is in it, and reports it", () => {
+    const { paths } = earlierInstall();
+    const folder = path.join(paths.userData, "Cookies");
+    fs.rmSync(folder);
+    mkdirSync(folder);
+    writeFileSync(path.join(folder, "inside"), "x");
+    const result = removeEarlierCookies(paths.userData, fs);
+    expect(result.failed).toEqual([{ file: folder, code: "ENOTFILE" }]);
+    expect(result.removed).not.toContain(folder);
+    expect(existsSync(path.join(folder, "inside"))).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("leaves a link of that name and what it points to, and reports it", () => {
+    const { paths } = earlierInstall();
+    const target = path.join(path.dirname(paths.userData), "elsewhere");
+    writeFileSync(target, "x");
+    const link = path.join(paths.userData, "Cookies");
+    fs.rmSync(link);
+    symlinkSync(target, link);
+    const result = removeEarlierCookies(paths.userData, fs);
+    expect(result.failed).toEqual([{ file: link, code: "ENOTFILE" }]);
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(existsSync(target)).toBe(true);
+  });
+
+  it("reports a file it can't remove with the error's code, and goes on with the others", () => {
+    const files = earlierCookieFiles("/u/BeerMockJudge", path.posix);
+    const unlinked: string[] = [];
+    const fake = {
+      lstatSync: () => ({ isFile: () => true }),
+      unlinkSync: (file: string) => {
+        if (file === files[0]) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        unlinked.push(file);
+      },
+    };
+    const result = removeEarlierCookies("/u/BeerMockJudge", fake, path.posix);
+    expect(result.failed).toEqual([{ file: files[0], code: "EBUSY" }]);
+    expect(result.removed).toEqual(files.slice(1));
+    expect(unlinked).toEqual(files.slice(1));
+  });
+
+  it("takes a missing folder on the way (ENOTDIR: a file named Network) as nothing to remove", () => {
+    const { paths } = earlierInstall();
+    fs.rmSync(path.join(paths.userData, "Network"), { recursive: true });
+    writeFileSync(path.join(paths.userData, "Network"), "x");
+    const result = removeEarlierCookies(paths.userData, fs);
+    expect(result.failed).toEqual([]);
+    expect(result.removed.sort()).toEqual([path.join(paths.userData, "Cookies"), path.join(paths.userData, "Cookies-journal")].sort());
   });
 });
 
@@ -112,13 +219,14 @@ describe("prepareFolders", () => {
 
   // SQLite skips a SQLITE_TMPDIR that is missing or that it can't write, and falls back to
   // /var/tmp without a word, so the folder is made, owner-only, before every fork.
-  it("makes userData, logs/, data/, SQLite's temporary folder and tls/, each 0700, on macOS and Linux", () => {
+  // Chromium writes the session cookie in session-data/, so it is made owner-only before `ready` too.
+  it("makes userData, session-data/, logs/, data/, SQLite's temporary folder and tls/, each 0700, on macOS and Linux", () => {
     const paths = appPaths("/u/BeerMockJudge", path.posix);
     for (const platform of ["darwin", "linux"] as const) {
       const { calls, fake } = recorder();
       prepareFolders(paths, fake, platform);
       expect(calls).toEqual(
-        [paths.userData, paths.logs, paths.data, paths.sqliteTemp, paths.tls].flatMap((folder) => [`mkdir ${folder} 700`, `chmod ${folder} 700`]),
+        [paths.userData, paths.sessionData, paths.logs, paths.data, paths.sqliteTemp, paths.tls].flatMap((folder) => [`mkdir ${folder} 700`, `chmod ${folder} 700`]),
       );
     }
   });
@@ -127,16 +235,18 @@ describe("prepareFolders", () => {
     const paths = appPaths("C:\\Users\\김\\AppData\\Local\\BeerMockJudge", path.win32);
     const { calls, fake } = recorder();
     prepareFolders(paths, fake, "win32");
-    expect(calls).toEqual([paths.userData, paths.logs, paths.data, paths.sqliteTemp, paths.tls].map((folder) => `mkdir ${folder} 700`));
+    expect(calls).toEqual([paths.userData, paths.sessionData, paths.logs, paths.data, paths.sqliteTemp, paths.tls].map((folder) => `mkdir ${folder} 700`));
   });
 
-  it.skipIf(process.platform === "win32")("leaves SQLite's temporary folder 0700 on disk, even one made wider before", () => {
+  it.skipIf(process.platform === "win32")("leaves SQLite's temporary folder and session-data/ 0700 on disk, even ones made wider before", () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "beer-mock-judge-folders-"));
     const paths = appPaths(path.join(root, "BeerMockJudge"));
-    fs.mkdirSync(paths.sqliteTemp, { recursive: true, mode: 0o777 });
-    fs.chmodSync(paths.sqliteTemp, 0o777);
+    for (const folder of [paths.sqliteTemp, paths.sessionData]) {
+      fs.mkdirSync(folder, { recursive: true, mode: 0o777 });
+      fs.chmodSync(folder, 0o777);
+    }
     prepareFolders(paths, fs, process.platform);
-    for (const folder of [paths.userData, paths.data, paths.sqliteTemp, paths.tls, paths.logs]) {
+    for (const folder of [paths.userData, paths.sessionData, paths.data, paths.sqliteTemp, paths.tls, paths.logs]) {
       expect(fs.statSync(folder).mode & 0o777, folder).toBe(0o700);
     }
   });

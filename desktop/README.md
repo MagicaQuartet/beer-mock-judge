@@ -50,12 +50,19 @@ Kept in `~/Library/Application Support/BeerMockJudge` (macOS) or
   the next copy goes to `/var/tmp`. Windows' SQLite ignores that variable and
   uses the account's temp folder (`%TEMP%`).
 - `tls/`: the HTTPS certificate and its private key.
-- `Network/`: Chromium's network files, among them `Cookies` with the session
-  cookie in plain text (cookie encryption is off).
+- `session-data/`: what the window's Chromium keeps (Electron's
+  `sessionData`): the cookie database with the session cookie in plain text
+  (cookie encryption is off), at the folder's top on macOS and in its
+  `Network/` on Windows, and Local Storage, the caches and the rest.
+  Chromium's few other files, the single-instance lock among them, stay in
+  the app folder itself.
 - `logs/`: the server's output and the app's own events, with the home folder
   written as `~`. It can still hold member data, so the dialogs that ask for
   it say to check it before sending it.
 - `settings.json`.
 
-On macOS the app excludes `tls/` and `Network/` from Time Machine at every
-launch, making each first. Other backup tools can still copy them.
+On macOS the app excludes `tls/` and `session-data/` from Time Machine at
+every launch. Other backup tools can still copy them. A version before
+`session-data/` kept the cookie database in the app folder itself (macOS) or
+its `Network/` (Windows); the app removes those `Cookies` and
+`Cookies-journal` files at launch, so after updating you log in once more.
