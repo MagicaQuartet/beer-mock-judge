@@ -689,7 +689,7 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
         bootstrap: async (_db, options) => {
           const problem = options.checkOpened ? options.checkOpened(opened) : "checkOpened was not passed";
           if (problem !== null) throw new MigrationRefusal(problem);
-          return { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [] };
+          return { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [], vacuumFailed: false };
         },
       });
 
@@ -973,7 +973,7 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
       bootstrap: async () => {
         run.log.push("bootstrap");
         stop = true;
-        return { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [] };
+        return { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [], vacuumFailed: false };
       },
     });
     expect(await runServerEntry(run.deps)).toBe(0);

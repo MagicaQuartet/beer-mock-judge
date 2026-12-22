@@ -1,10 +1,11 @@
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { PrismaClient } from "@/generated/prisma/client";
 import { backupFilePath, nodeBackupFs } from "@/lib/migrations/backups";
-import { MigrationRefusal, migrateDatabase, readMigrations } from "@/lib/migrations/runner";
+import { type MigrateDb, MigrationRefusal, migrateDatabase, readMigrations } from "@/lib/migrations/runner";
 import { bootstrapDatabase, bootstrapSummary } from "@/lib/standalone/bootstrap";
 import { parseServerEnv } from "@/lib/standalone/server-env";
 import { BJCP_2021_STYLES } from "@/lib/styles/bjcp2021";
@@ -41,6 +42,7 @@ describe("bootstrapDatabase", () => {
         styles: BJCP_2021_STYLES.length,
         prunedBackups: 0,
         unprunedBackups: [],
+        vacuumFailed: false,
       });
       expect(existsSync(env.databaseFile)).toBe(true);
       expect(await db.style.count()).toBe(BJCP_2021_STYLES.length);
@@ -88,18 +90,32 @@ describe("bootstrapDatabase", () => {
   });
 });
 
+/** A database with the first `count` migrations applied (no copy: it was empty). */
+async function migratedTo(count: number): Promise<{ dir: string; databaseFile: string; db: PrismaClient }> {
+  const dir = tempDir();
+  const databaseFile = path.join(dir, "app.db");
+  const db = new PrismaClient({ datasourceUrl: `file:${databaseFile}?connection_limit=1` });
+  await migrateDatabase(db, { migrations: MIGRATIONS.slice(0, count), databaseFile });
+  return { dir, databaseFile, db };
+}
+
+/**
+ * A member row deleted as every write but an account deletion deletes (no secure_delete, #93),
+ * with a username long enough to sit in overflow pages, which the delete puts on the free list as
+ * they are. Returns the value, checked to be in the file's bytes (the positive control).
+ */
+async function deletedRowLeftIn(db: PrismaClient, databaseFile: string): Promise<string> {
+  const value = `deleted${randomBytes(8).toString("hex")}`;
+  const id = `u${randomBytes(4).toString("hex")}`;
+  await db.$executeRaw`INSERT INTO "User" ("id", "username", "passwordHash", "adultAttestedAt") VALUES (${id}, ${"가".repeat(3000) + value}, 'x', 0)`;
+  await db.$executeRaw`DELETE FROM "User" WHERE "id" = ${id}`;
+  expect(readFileSync(databaseFile).includes(value)).toBe(true);
+  return value;
+}
+
 describe("bootstrapDatabase: retention at every start", () => {
   const now = new Date("2026-12-11T06:30:05.000Z");
   const COPY = "SQLite format 3\0";
-
-  /** A database with the first `count` migrations applied (no copy: it was empty). */
-  async function migratedTo(count: number): Promise<{ dir: string; databaseFile: string; db: PrismaClient }> {
-    const dir = tempDir();
-    const databaseFile = path.join(dir, "app.db");
-    const db = new PrismaClient({ datasourceUrl: `file:${databaseFile}?connection_limit=1` });
-    await migrateDatabase(db, { migrations: MIGRATIONS.slice(0, count), databaseFile });
-    return { dir, databaseFile, db };
-  }
 
   it("never deletes this start's copy, even next to a newer-looking one from a clock that was ahead", async () => {
     const { dir, databaseFile, db } = await migratedTo(3);
@@ -132,11 +148,12 @@ describe("bootstrapDatabase: retention at every start", () => {
   // given SQLite's own answer, and run before anything is pruned, copied, migrated or seeded. Plain
   // paths, so this holds on every OS; the link layouts that need it are in entry-tls-folder.test.ts
   // (PR #92 round 2, lens 1 m1 and lens 3 m1).
-  it("hands checkOpened the file SQLite opened and, on a refusal, prunes, copies, migrates and seeds nothing", async () => {
+  it("hands checkOpened the file SQLite opened and, on a refusal, prunes, copies, migrates, seeds and vacuums nothing", async () => {
     const { dir, databaseFile, db } = await migratedTo(3);
     try {
       const expired = backupFilePath(databaseFile, new Date(now.getTime() - 15 * DAY));
       writeFileSync(expired, COPY);
+      const leftover = await deletedRowLeftIn(db, databaseFile);
       const seen: string[] = [];
       const refusal = bootstrapDatabase(db, {
         databaseFile,
@@ -153,6 +170,8 @@ describe("bootstrapDatabase: retention at every start", () => {
       expect(readdirSync(dir).sort()).toEqual([path.basename(expired), "app.db"].sort());
       const rows = await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM "_prisma_migrations"`;
       expect(Number(rows[0].n)).toBe(3);
+      // No VACUUM (#93) either: the file SQLite opened may not be the one the operator meant.
+      expect(readFileSync(databaseFile).includes(leftover)).toBe(true);
     } finally {
       await db.$disconnect();
     }
@@ -225,8 +244,81 @@ describe("bootstrapDatabase: retention at every start", () => {
   });
 });
 
+// #93: an account deletion VACUUMs after it commits; a start VACUUMs too, so one that failed (or a
+// server stopped before it ran) is retried, and rows deleted before #93 leave the file.
+describe("bootstrapDatabase: VACUUM at every start (#93)", () => {
+  const now = new Date("2026-12-22T06:30:05.000Z");
+
+  /** Migrated and seeded by a first start, so a later start writes nothing that could reuse a freed page. */
+  async function started(): Promise<{ databaseFile: string; db: PrismaClient }> {
+    const { databaseFile, db } = await migratedTo(MIGRATIONS.length);
+    await bootstrapDatabase(db, { databaseFile, migrationsDir: MIGRATIONS_DIR, now: () => now });
+    return { databaseFile, db };
+  }
+
+  it("rewrites the file at a start with nothing to migrate, so a deleted row's bytes don't survive it", async () => {
+    const { databaseFile, db } = await started();
+    try {
+      const leftover = await deletedRowLeftIn(db, databaseFile);
+      const result = await bootstrapDatabase(db, { databaseFile, migrationsDir: MIGRATIONS_DIR, now: () => now });
+      expect(result).toMatchObject({ applied: [], backupFile: null, vacuumFailed: false });
+      expect(readFileSync(databaseFile).includes(leftover)).toBe(false);
+    } finally {
+      await db.$disconnect();
+    }
+  });
+
+  it("migrates with a pre-migration copy that never held the deleted row's bytes, and leaves none in the file", async () => {
+    const { databaseFile, db } = await migratedTo(3);
+    try {
+      const kept = `kept${randomBytes(8).toString("hex")}`;
+      await db.$executeRaw`INSERT INTO "User" ("id", "username", "passwordHash", "adultAttestedAt") VALUES ('k1', ${kept}, 'x', 0)`;
+      const leftover = await deletedRowLeftIn(db, databaseFile);
+      const result = await bootstrapDatabase(db, { databaseFile, migrationsDir: MIGRATIONS_DIR, now: () => now });
+      expect(result).toMatchObject({ applied: NAMES.slice(3), backupFile: backupFilePath(databaseFile, now), vacuumFailed: false });
+      // The copy is `VACUUM INTO`: live rows only, as it always was.
+      const copy = readFileSync(backupFilePath(databaseFile, now));
+      expect([copy.includes(kept), copy.includes(leftover)]).toEqual([true, false]);
+      const live = readFileSync(databaseFile);
+      expect([live.includes(kept), live.includes(leftover)]).toEqual([true, false]);
+    } finally {
+      await db.$disconnect();
+    }
+  });
+
+  it("goes on when the VACUUM fails (a full disk), says so in the summary, and the next start retries it", async () => {
+    const { databaseFile, db } = await started();
+    try {
+      const leftover = await deletedRowLeftIn(db, databaseFile);
+      const vacuums: string[] = [];
+      const fullDisk: MigrateDb = {
+        $queryRaw: db.$queryRaw.bind(db),
+        $transaction: db.$transaction.bind(db) as MigrateDb["$transaction"],
+        $executeRaw: ((query: TemplateStringsArray, ...values: unknown[]) => {
+          if (query.join("?") !== "VACUUM") return db.$executeRaw(query, ...values);
+          vacuums.push("VACUUM");
+          return Promise.reject(new Error("Raw query failed. Code: `13`. Message: `database or disk is full`"));
+        }) as MigrateDb["$executeRaw"],
+      };
+      const failed = await bootstrapDatabase(fullDisk, { databaseFile, migrationsDir: MIGRATIONS_DIR, now: () => now });
+      expect(vacuums).toEqual(["VACUUM"]);
+      expect(failed).toMatchObject({ applied: [], styles: BJCP_2021_STYLES.length, vacuumFailed: true });
+      expect(bootstrapSummary(failed)).toMatch(
+        / 삭제된 정보가 파일에 남지 않게 하는 정리\(VACUUM\)를 하지 못했습니다\(다음 시작 때 다시 시도합니다\)\.$/,
+      );
+      expect(readFileSync(databaseFile).includes(leftover)).toBe(true);
+
+      const next = await bootstrapDatabase(db, { databaseFile, migrationsDir: MIGRATIONS_DIR, now: () => now });
+      expect(next).toMatchObject({ vacuumFailed: false });
+      expect(readFileSync(databaseFile).includes(leftover)).toBe(false);
+    } finally {
+      await db.$disconnect();
+    }
+  });
+});
+
 describe("bootstrapSummary", () => {
-  const base = { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [] };
+  const base = { applied: [], backupFile: null, styles: 108, prunedBackups: 0, unprunedBackups: [], vacuumFailed: false };
 
   it("says what the start did", () => {
     expect(bootstrapSummary(base)).toBe("데이터베이스 준비 완료: 마이그레이션 없음(최신 상태), 스타일 108개.");
@@ -239,6 +331,13 @@ describe("bootstrapSummary", () => {
     expect(bootstrapSummary({ ...base, applied: ["a"], backupFile: "/d/x.backup-1.db", unprunedBackups: ["/d/old", "/d/older"] })).toBe(
       "데이터베이스 준비 완료: 마이그레이션 1개 적용, 적용 전 백업: /d/x.backup-1.db, 스타일 108개. " +
         "오래된 백업 2개를 지우지 못했습니다(다음 시작 때 다시 시도합니다).",
+    );
+  });
+
+  it("says when the VACUUM failed (#93)", () => {
+    expect(bootstrapSummary({ ...base, vacuumFailed: true })).toBe(
+      "데이터베이스 준비 완료: 마이그레이션 없음(최신 상태), 스타일 108개. " +
+        "삭제된 정보가 파일에 남지 않게 하는 정리(VACUUM)를 하지 못했습니다(다음 시작 때 다시 시도합니다).",
     );
   });
 });

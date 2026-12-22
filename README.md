@@ -649,7 +649,15 @@ Before the port opens, the entry:
      `<name>.backup-<UTC time>.db`. No migration runs until that copy is
      complete under its name.
 3. Seeds the style reference (idempotent).
-4. Starts Next's standalone server in the same process.
+4. Rewrites the database file with only its live rows (`VACUUM`, #93), so
+   rows deleted or changed earlier don't stay in its free space. An account
+   deletion does the same once it commits; this retries one that failed, and
+   clears what other deletes and edits left. It needs free disk space of about
+   twice the file and holds the database while it runs: about 0.7 s for a
+   103 MB file (one member's imported history at every row bound) on an Apple
+   M1 Max. If it fails (a full disk), the start goes on, the summary line says
+   so, and the next start tries again.
+5. Starts Next's standalone server in the same process.
 
 It refuses the database (exit 21) when the database:
 
@@ -697,6 +705,16 @@ A whole-server backup is a copy of the SQLite database file (`prisma/dev.db`
 with the example `DATABASE_URL`, or whatever file `DATABASE_URL` names). Stop
 the server first, or use `sqlite3 <file> ".backup <copy>"` so the copy is
 consistent. There is no backup feature in the app itself.
+
+A file copy and `.backup` also copy the file's free space, which can hold the
+bytes of rows deleted or changed since the last `VACUUM`. The server VACUUMs
+after every account deletion, and the standalone server at every start too
+(#93). Bytes stay there after a VACUUM that failed, from deletes and edits
+since the last one, and from rows deleted before #93 on a server that hasn't
+VACUUMed since (`npm run host` and `npm start` VACUUM only after an account
+deletion). `sqlite3 <file> "VACUUM INTO '<copy>'"` writes the live rows only,
+as the pre-migration copies below and the desktop app's backup do; the target
+must not exist yet.
 
 The standalone server copies the database before it applies migrations (above).
 

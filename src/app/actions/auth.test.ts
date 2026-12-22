@@ -29,6 +29,8 @@ vi.mock("next/navigation", () => ({
 const dbMock = {
   user: { create: vi.fn(), findUnique: vi.fn(), deleteMany: vi.fn() },
   session: { create: vi.fn(), findUnique: vi.fn(), deleteMany: vi.fn() },
+  // The VACUUM after an account deletion (#93; the real vacuumDatabase runs on it).
+  $executeRaw: vi.fn(),
 };
 vi.mock("@/lib/db", () => ({ db: dbMock }));
 
@@ -95,6 +97,7 @@ beforeEach(() => {
   dbMock.session.findUnique.mockResolvedValue(null);
   dbMock.session.deleteMany.mockResolvedValue({ count: 0 });
   dbMock.user.deleteMany.mockResolvedValue({ count: 1 });
+  dbMock.$executeRaw.mockResolvedValue(0);
 });
 
 // ---------------------------------------------------------------------------
@@ -397,5 +400,45 @@ describe("deleteAccount", () => {
 
     await expect(deleteAccount({}, form({ password: "right-password" }))).rejects.toThrow("disk full");
     expect(cookieStore.get(SESSION_COOKIE)?.value).toBe("existing-token");
+    expect(dbMock.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  // #93: the file is rewritten after the deletion, so its free space keeps nothing deleted.
+  it("VACUUMs once, after the deletion and the cookie clear", async () => {
+    loggedInAs(me);
+    dbMock.user.findUnique.mockResolvedValue({ passwordHash: await hashPassword("right-password") });
+    let cookieAtVacuum: string | undefined;
+    dbMock.$executeRaw.mockImplementation(async () => {
+      expect(deleteUserAccount).toHaveBeenCalledTimes(1);
+      cookieAtVacuum = cookieStore.get(SESSION_COOKIE)?.value;
+      return 0;
+    });
+
+    await expectRedirect(deleteAccount({}, form({ password: "right-password" })), "/");
+
+    expect(dbMock.$executeRaw).toHaveBeenCalledTimes(1);
+    expect([...dbMock.$executeRaw.mock.calls[0][0]].join("?")).toBe("VACUUM");
+    expect(cookieAtVacuum).toBe("");
+  });
+
+  it("still deletes, clears the cookie and redirects when the VACUUM fails, and logs it without member data", async () => {
+    loggedInAs(me);
+    dbMock.user.findUnique.mockResolvedValue({ passwordHash: await hashPassword("right-password") });
+    dbMock.$executeRaw.mockRejectedValue(new Error("database or disk is full"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expectRedirect(deleteAccount({}, form({ password: "right-password" })), "/");
+
+      expect(deleteUserAccount).toHaveBeenCalledWith(dbMock, "u-me");
+      expect(cookieStore.get(SESSION_COOKIE)).toMatchObject({ value: "", options: { maxAge: 0 } });
+      expect(logged).toHaveBeenCalledTimes(1);
+      const line = String(logged.mock.calls[0][0]);
+      expect(line).toContain("VACUUM after an account deletion failed");
+      expect(line).toContain("database or disk is full");
+      expect(line).not.toContain("u-me");
+      expect(line).not.toContain("brewer");
+    } finally {
+      logged.mockRestore();
+    }
   });
 });

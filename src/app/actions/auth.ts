@@ -27,6 +27,7 @@ import {
 } from "@/lib/auth/validation";
 import { echoValues, formErrorsFrom, formFields } from "@/lib/form";
 import { isUniqueViolation } from "@/lib/prisma-errors";
+import { vacuumDatabase } from "@/lib/vacuum";
 
 const INVALID_CREDENTIALS = "아이디 또는 비밀번호가 올바르지 않습니다.";
 
@@ -119,5 +120,14 @@ export async function deleteAccount(
   // participations cascade; Room.headUserId is SetNull.
   await deleteUserAccount(db, user.id);
   clearSessionCookie(await cookies());
+  // Rewrite the file so the member's earlier versions (and rows deleted before
+  // #93) don't stay in its free space. After the commit and the cookie, and it
+  // never throws: a failure (a full disk) can't undo or fail the deletion. The
+  // standalone server retries at its next start, and every deletion retries.
+  const vacuum = await vacuumDatabase(db);
+  if (!vacuum.ok) {
+    const reason = vacuum.error instanceof Error ? vacuum.error.message : String(vacuum.error);
+    console.error(`VACUUM after an account deletion failed; the next start or deletion retries it: ${reason}`);
+  }
   redirect("/");
 }
