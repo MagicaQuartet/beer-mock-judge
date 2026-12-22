@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EXIT_CODES } from "@/lib/standalone/entry";
 import { PORT_TRIES } from "./constants";
-import { exitOutcome, type UnaskedExit } from "./exit-dialog";
+import { DATA_FOLDER_STAYS, exitOutcome, NO_REGISTER_HOOKS, type UnaskedExit } from "./exit-dialog";
 
 const LOG = "/Users/me/Library/Application Support/BeerMockJudge/logs/main.log";
 const ctx = { logPath: LOG, stderrTail: "", triedPorts: [20000], portTries: PORT_TRIES };
@@ -111,8 +111,40 @@ describe("exitOutcome", () => {
     expect(dialog(exitOutcome(exit(1), ctx)).message).toContain("시작하는 중");
   });
 
-  it("a spawn or protocol error: reinstall, no restart", () => {
-    expect(dialog(exitOutcome(exit(null, { spawnError: "ENOENT" }), ctx))).toMatchObject({ restart: false, detail: expect.stringContaining("ENOENT") });
-    expect(dialog(exitOutcome(exit(0, { protocolError: "ready line: local" }), ctx))).toMatchObject({ restart: false });
+  // Reinstall advice with no exit-25 check behind it: it holds because the backup never writes
+  // into the install folder (backupTargetRefusal), and it says, as 24 does, that the data stays (#111).
+  it("a spawn or protocol error: reinstall, with 24's line that the data folder stays; no restart; nothing else deleted", () => {
+    const linesFor = (e: UnaskedExit) => {
+      const d = dialog(exitOutcome(e, ctx));
+      expect(d.restart).toBe(false);
+      const lines = d.detail.split("\n");
+      expect(lines.slice(-2)).toEqual(["", `로그 파일: ${LOG}`]);
+      return lines.slice(0, -2);
+    };
+    const spawn = linesFor(exit(null, { spawnError: "ENOENT" }));
+    expect(spawn).toEqual([
+      "앱을 삭제한 뒤 다시 설치해 보세요.",
+      "회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.",
+      "(ENOENT)",
+    ]);
+    const protocol = linesFor(exit(0, { protocolError: "ready line: local" }));
+    expect(protocol).toEqual([
+      "앱 파일이 손상되었거나 서로 맞지 않습니다. 앱을 삭제한 뒤 다시 설치해 주세요.",
+      "회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.",
+      "(ready line: local)",
+    ]);
+    // The only deletion advised is the app's own; anything else mentioned is a "don't".
+    for (const line of [...spawn, ...protocol, ...linesOf(24)]) {
+      if (/지우|삭제/.test(line)) expect(line, line).toMatch(/앱을 삭제한 뒤|지우지 마세요/);
+    }
+  });
+
+  it("shares exit 24's data line with every reinstall message, the main process's own included", () => {
+    expect(DATA_FOLDER_STAYS).toBe("회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.");
+    expect(linesOf(24)).toContain(DATA_FOLDER_STAYS);
+    expect(NO_REGISTER_HOOKS).toBe(
+      "이 앱의 Node.js에 module.registerHooks가 없어 서버를 실행할 수 없습니다. 앱을 다시 설치해 주세요.\n\n" +
+        "회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.",
+    );
   });
 });

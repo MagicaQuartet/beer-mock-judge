@@ -20,7 +20,7 @@ import path from "node:path";
 import { app, BrowserWindow, dialog, Menu, type MessageBoxOptions, session, shell, type WebContents } from "electron";
 import { BACKUP_DONE_DETAIL, BACKUP_EXISTS, BACKUP_STOP_DETAIL, BACKUP_STOP_MESSAGE, backupFileName, backupRefusal, journalFiles, writeBackup } from "./backup";
 import { KILL_AFTER_MS, PORT_TRIES, SLOW_PROMPT_MS, SLOW_START_HINT_MS } from "./constants";
-import { exitOutcome } from "./exit-dialog";
+import { exitOutcome, NO_REGISTER_HOOKS } from "./exit-dialog";
 import { createRotatingLog, logLine } from "./log";
 import { APP_NAME, menuTemplate } from "./menu";
 import { navigationDecision, originOf, permissionAllowed } from "./navigation";
@@ -36,7 +36,7 @@ import { ServerSupervisor } from "./supervisor";
 // given `--no-experimental-require-module` (README "Contract for callers").
 // Electron 45's Node 24 has it; refuse a build that doesn't.
 if (typeof (Module as unknown as { registerHooks?: unknown }).registerHooks !== "function") {
-  dialog.showErrorBox(APP_NAME, "이 앱의 Node.js에 module.registerHooks가 없어 서버를 실행할 수 없습니다. 앱을 다시 설치해 주세요.");
+  dialog.showErrorBox(APP_NAME, NO_REGISTER_HOOKS);
   app.exit(1);
 }
 
