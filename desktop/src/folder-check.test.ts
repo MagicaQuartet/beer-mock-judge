@@ -15,7 +15,8 @@ const errno = (code: string, at: string) => Object.assign(new Error(`${code}: ${
  * A file system from a table: each listed path, and every folder above it,
  * exists with an identity of its own unless the entry gives one (`id`:
  * [dev, ino]). `real` is what realpath returns (the path itself by default).
- * Anything else is ENOENT.
+ * `statError` fails stat only and `realError` realpath only. Anything else is
+ * ENOENT.
  */
 function fakeFs(entries: Record<string, FakeEntry>, p: path.PlatformPath = path.posix): IdentityFs {
   const table = new Map<string, FakeEntry>(Object.entries(entries));
@@ -39,7 +40,7 @@ function fakeFs(entries: Record<string, FakeEntry>, p: path.PlatformPath = path.
     realpath(at) {
       const entry = table.get(at);
       if (!entry) throw errno("ENOENT", at);
-      if (entry.realError ?? entry.statError) throw errno((entry.realError ?? entry.statError)!, at);
+      if (entry.realError) throw errno(entry.realError, at);
       return entry.real ?? at;
     },
   };
@@ -138,6 +139,7 @@ describe("folderInside with a fake file system", () => {
     const check = (fs: IdentityFs) => folderInside("/Users/me/Downloads/x", [SERVER], fs, { path: path.posix });
     expect(check(fakeFs({ ...base, "/Users/me/Downloads/x": { realError: "ELOOP" } }))).toEqual({ kind: "unchecked", path: "/Users/me/Downloads/x", code: "ELOOP" });
     expect(check(fakeFs({ ...base, "/Users/me/Downloads": { statError: "EACCES" } }))).toMatchObject({ kind: "unchecked", code: "EACCES" });
+    // A root that stat can't read refuses even when its real path resolves: only ENOENT is skipped.
     expect(check(fakeFs({ ...base, [SERVER]: { statError: "EACCES" } }))).toEqual({ kind: "unchecked", path: SERVER, code: "EACCES" });
     expect(check(fakeFs({ ...base, [SERVER]: { realError: "EIO" } }))).toEqual({ kind: "unchecked", path: SERVER, code: "EIO" });
     // A chosen folder that doesn't exist can't be checked either.
