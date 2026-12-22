@@ -39,6 +39,28 @@ export function isBusyRetryable(err: unknown): boolean {
   return [code, errorCode].some((c) => c === "P1008" || c === "P2024" || c === "P2028");
 }
 
+/** P2028: a transaction API error (an interactive transaction that couldn't start, timed out, or couldn't commit). */
+export function isTransactionApiError(err: unknown): boolean {
+  return hasPrismaCode(err, "P2028");
+}
+
+/**
+ * SQLITE_FULL (13): the disk is full (or the database reached its page
+ * limit). Prisma 6.19.3 reports it from a model query as an unknown request
+ * error whose message carries `extended_code: 13` and SQLite's "database or
+ * disk is full", and from a raw query as P2010 with `meta.code` "13" (run,
+ * #93). Walks `cause`, as a wrapped error may carry it there.
+ */
+export function isDiskFull(err: unknown): boolean {
+  for (let current = err, depth = 0; typeof current === "object" && current !== null && depth < 5; depth++) {
+    const { meta, message, cause } = current as { meta?: { code?: unknown }; message?: unknown; cause?: unknown };
+    if (meta?.code === "13") return true;
+    if (typeof message === "string" && /database or disk is full|SQLITE_FULL|extended_code: 13\b/.test(message)) return true;
+    current = cause;
+  }
+  return false;
+}
+
 /** The form error for `isBusyRetryable` failures in a form whose typed values are echoed back. */
 export const BUSY_RETRY_MESSAGE = "요청이 몰려 처리하지 못했습니다. 입력한 내용은 그대로 있으니 잠시 후 다시 시도해 주세요.";
 
