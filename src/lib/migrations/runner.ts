@@ -222,9 +222,12 @@ export async function migrateDatabase(
   const known = new Set(migrations.map((migration) => migration.name));
   const unknown = active.filter((row) => !known.has(row.name)).map((row) => row.name);
   if (unknown.length > 0) {
+    // Given before the standalone entry's check for data files in the bundle (exit 25), so an
+    // update or a reinstall over the server folder could delete one: it is moved aside first (#98).
     throw new MigrationRefusal(
       `이 앱이 모르는 마이그레이션이 데이터베이스에 적용되어 있습니다: ${unknown.join(", ")}. ` +
-        "더 새로운 버전의 앱이 쓰던 데이터베이스일 수 있으니 앱을 최신 버전으로 업데이트해 주세요.",
+        "더 새로운 버전의 앱이 쓰던 데이터베이스일 수 있으니, 서버 폴더를 다른 이름으로 옮겨 두고 최신 버전의 서버 폴더를 새로 복사해 주세요" +
+        "(앱이라면 앱 폴더 밖으로 옮긴 뒤 최신 버전으로 업데이트해 주세요).",
     );
   }
 

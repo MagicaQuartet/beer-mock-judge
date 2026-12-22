@@ -65,6 +65,7 @@ import {
   IN_TLS_DIR_WHY,
   LINK_ONLY,
   linkChain,
+  literally,
   moveDatabase,
   NOT_STARTED_LINE,
   openedEnd,
@@ -82,6 +83,22 @@ import {
 
 const MIGRATIONS = readMigrations(path.join(ROOT, "prisma", "migrations"));
 const NAMES = MIGRATIONS.map((migration) => migration.name);
+
+/**
+ * The desktop app's step in a refusal given before the data check (25): the
+ * server folder moved out of the app folder before a reinstall or an
+ * update, which would delete a database in it (#98).
+ */
+const APP_REINSTALL = "(데스크톱 앱이라면 서버 폴더를 앱 폴더 밖으로 옮긴 뒤 앱을 다시 설치하거나 업데이트해 주세요)";
+/** The refusal of a Node that may not load native addons (#75). */
+const ADDONS_BLOCKED =
+  "이 Node.js는 네이티브 애드온을 불러오지 못하게 실행되어 데이터베이스 엔진을 열 수 없습니다. " +
+  "Node.js를 --permission으로 실행한다면 --allow-addons(Node.js 20.12 이상)를 함께 지정하고, --no-addons로 실행한다면 빼고 다시 시작해 주세요" +
+  `${APP_REINSTALL}.`;
+/** The refusal of a bundle with no engine for the harness's darwin-arm64 (the move, #98). */
+const ENGINE_MISSING =
+  "서버 폴더에 이 컴퓨터(darwin-arm64)용 데이터베이스 엔진 파일이 없습니다. " +
+  "서버 폴더를 다른 이름으로 옮겨 두고 이 컴퓨터용으로 빌드한 서버 폴더를 새로 복사해 주세요(앱이라면 앱 폴더 밖으로 옮긴 뒤 다시 설치해 주세요).";
 
 afterAll(cleanUpEntryTests);
 
@@ -235,7 +252,7 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
       "no engine for this computer",
       { DATABASE_URL: FAKE_DB_URL },
       (b) => rmSync(path.join(b, "src", "generated", "prisma", ENGINE)),
-      /이 컴퓨터\(darwin-arm64\)용 데이터베이스 엔진 파일이 없습니다/,
+      new RegExp(`^${literally(ENGINE_MISSING)}\\n`),
     ],
   ])("refuses %s as a config error, before touching anything", async (_case, env, prepare, message) => {
     const bundle = fakeBundle();
@@ -248,6 +265,45 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
     expect(run.log).toEqual(["umask 77"]);
     expect(env).toEqual(before);
     expect(run.envAtStart).toBeNull();
+  });
+
+  // The engine, addons and confinement checks run before the database checks (databaseFileProblem,
+  // then 25's data check just before Next starts), so a bundle that holds its live database gets
+  // their remedies before anything has looked for it: a reinstall, an update or a new copy over the
+  // old folder would delete it. Each has the server folder moved aside, or moved out of the app
+  // folder, first (PR #92's final round, security m1 and code m1; #98).
+  it.each<[string, (bundle: string) => Parameters<typeof harness>[2], string]>([
+    [
+      "no engine for this computer",
+      (bundle) => {
+        rmSync(path.join(bundle, "src", "generated", "prisma", ENGINE));
+        return {};
+      },
+      ENGINE_MISSING,
+    ],
+    ["a Node that may not load native addons", () => ({ addonsAllowed: () => false }), ADDONS_BLOCKED],
+    [
+      "module lookup that can't be confined",
+      (bundle) => ({ confineModules: () => confineModuleResolution({} as ModuleInternals, bundle) }),
+      `이 Node.js(${process.version})에서는 모듈 검색 범위를 서버 폴더로 제한할 수 없습니다. Node.js 20.6 이상에서 실행해 주세요${APP_REINSTALL}.`,
+    ],
+  ])("refuses %s with the database in the bundle, never asking to delete or reinstall over it before moving it", async (_case, prepare, expected) => {
+    const bundle = fakeBundle();
+    const databaseFile = path.join(bundle, "prisma", "app.db");
+    const database = Buffer.concat([Buffer.from("SQLite format 3\0", "latin1"), Buffer.alloc(84)]);
+    writeFileSync(databaseFile, database);
+    const run = harness({ DATABASE_URL: `file:${databaseFile}` }, bundle, prepare(bundle));
+    expect(await runServerEntry(run.deps)).toBe(EXIT_CODES.config);
+    const message = run.stderr.join("");
+    expect(message).toBe(`${expected}\n${NOT_STARTED_LINE}`);
+    // Never told to delete; every reinstall or update comes after the move out of the app folder.
+    expect(message).not.toMatch(/지[우운워웁]|삭제/);
+    const reinstalls = [...message.matchAll(/설치|업데이트/g)];
+    expect(reinstalls.length).toBeGreaterThan(0);
+    for (const found of reinstalls) expect(message.slice(0, found.index)).toMatch(/앱 폴더 밖으로 옮긴 뒤 (앱을 )?(다시 )?(설치하거나 )?$/);
+    expect(message).toMatch(/서버 폴더를 (다른 이름으로 옮겨 두고|앱 폴더 밖으로 옮긴 뒤)/);
+    expect(run.envAtStart).toBeNull();
+    expect(readFileSync(databaseFile)).toEqual(database);
   });
 
   it("refuses when module lookup can't be confined", async () => {
@@ -347,11 +403,7 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
       },
     });
     expect(await runServerEntry(run.deps)).toBe(EXIT_CODES.config);
-    expect(run.stderr.join("")).toBe(
-      "이 Node.js는 네이티브 애드온을 불러오지 못하게 실행되어 데이터베이스 엔진을 열 수 없습니다. " +
-        "Node.js를 --permission으로 실행한다면 --allow-addons(Node.js 20.12 이상)를 함께 지정하고, --no-addons로 실행한다면 빼고 다시 시작해 주세요" +
-        "(데스크톱 앱이라면 앱을 다시 설치하거나 업데이트해 주세요).\n서버를 시작하지 않았습니다.\n",
-    );
+    expect(run.stderr.join("")).toBe(`${ADDONS_BLOCKED}\n${NOT_STARTED_LINE}`);
     expect(run.log).toEqual(["umask 77", "addons"]);
     expect(env).toEqual({ DATABASE_URL: `file:${databaseFile}` });
     expect(existsSync(path.dirname(databaseFile))).toBe(false);
@@ -741,8 +793,11 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
     // On Windows, realpathSync.native throws EISDIR on a volume that bypasses the Volume Mount Manager
     // (a RAM disk, some virtual disks; libuv, by reading). The check before the open falls back to the
     // JS realpathSync and passes; this one has no fallback, so every start there refuses, and the
-    // message names the drive, since no other path fixes it (PR #92 round 2, lens 1 m2). Simulated.
-    it("refuses with exit 21, naming the drive, when the file SQLite opened has no final path to ask for (EISDIR)", async () => {
+    // message names the drive, since no other path fixes it (PR #92 round 2, lens 1 m2), and moves a
+    // database already there as every other refusal of where it is does: the server stopped, never
+    // deleted or renamed, with its -journal, -wal and -shm files and the backups, to a regular local
+    // drive (PR #92's final round, security n2; #98). Simulated.
+    it("refuses with exit 21, naming the drive, when the file SQLite opened has no final path to ask for (EISDIR), moving the database to a regular drive", async () => {
       const bundle = fakeBundle();
       const databaseFile = path.join(tempDir(), "app.db");
       writeFileSync(databaseFile, "");
@@ -756,7 +811,10 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
         expect(await runServerEntry(run.deps)).toBe(EXIT_CODES.database);
         expect(run.stderr.join("")).toBe(
           `DATABASE_URL(${databaseFile})로 SQLite가 연 데이터베이스 파일(${databaseFile})이 서버 폴더나 BJCP_TLS_DIR 안에 있는지 확인하지 못했습니다(EISDIR). ` +
-            "이 드라이브에서는 실제 경로를 확인할 수 없습니다(RAM 디스크나 가상 디스크 등). 데이터베이스와 서버 폴더, BJCP_TLS_DIR은 일반 로컬 드라이브(예: %LOCALAPPDATA%)에 두어 주세요.\n" +
+            "이 드라이브에서는 실제 경로를 확인할 수 없습니다(RAM 디스크나 가상 디스크 등). 데이터베이스와 서버 폴더, BJCP_TLS_DIR은 일반 로컬 드라이브(예: %LOCALAPPDATA%)에 두어 주세요. " +
+            "데이터베이스가 그런 드라이브에 있다면 서버를 끈 채로, 지우지 말고 이름도 바꾸지 말고, 실제 데이터베이스 파일과 " +
+            "그 옆에서 이름이 그 파일 이름으로 시작하는 파일(-journal, -wal, -shm), 그리고 DATABASE_URL 경로 옆의 백업 파일(이름에 .backup-이 들어간 파일)을 " +
+            "모두 일반 로컬 드라이브의 다른 폴더로 옮긴 뒤 DATABASE_URL을 옮긴 경로로 지정해 주세요.\n" +
             NOT_STARTED_LINE,
         );
       } finally {
@@ -867,7 +925,8 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
       // Each served folder itself a link: the server folder moved aside, never deleted, and copied
       // again, since deleting the link would leave the app without the folder and a copy over the old
       // one keeps the link (PR #86 rounds 1 and 2; moved aside since PR #92 round 2, so a data file the
-      // scans can't see is kept too); static/, which the build never makes, only the link deleted.
+      // scans can't see is kept too, and for the app moved out of the app folder before the reinstall,
+      // #98); static/, which the build never makes, only the link deleted.
       for (const served of SERVED_DIRS) {
         const folderLink = fakeBundle();
         mkdirSync(path.dirname(path.join(folderLink, served)), { recursive: true });
@@ -875,7 +934,7 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
         const fix =
           served === "static"
             ? `빌드는 이 폴더를 만들지 않으니 ${LINK_ONLY}`
-            : "그 자리에는 빌드가 만든 폴더가 있어야 하니 서버 폴더를 다른 이름으로 옮겨 두고 새로 복사하고(앱이라면 다시 설치하고)";
+            : "그 자리에는 빌드가 만든 폴더가 있어야 하니 서버 폴더를 다른 이름으로 옮겨 두고 새로 복사하고(앱이라면 앱 폴더 밖으로 옮긴 뒤 다시 설치하고)";
         await refusesServed(folderLink, (remedy) => `서버 폴더의 ${served} 폴더(${path.join(folderLink, served)})가 심볼릭 링크입니다. ${UNSERVED} ${fix}, ${remedy}`);
       }
       expect(SERVED_DIRS).toContain("static");
@@ -890,11 +949,33 @@ describe("runServerEntry", { timeout: 30_000 }, () => {
       await refusesServed(bundle, () => `서버 폴더의 static 폴더(${path.join(bundle, "static")})를 확인하지 못했습니다(${listed}). ${UNSERVED}`);
     });
 
+    // A served folder replaced by a regular file that holds a database: 24's "isn't a folder" would be
+    // given the desktop dialog's "delete the app and install it again", which deletes the file, so the
+    // data check reads its header first and refuses with 25's move (PR #92's final round, security n1;
+    // #98). The test above keeps 24 for a file there without a data header.
+    it("refuses with exit 25, asking to move it, a regular file with a data header in place of a folder Next serves", async () => {
+      const sqlite = Buffer.concat([Buffer.from("SQLite format 3\0", "latin1"), Buffer.alloc(84)]);
+      const wal = Buffer.from([0x37, 0x7f, 0x06, 0x82, 0, 0x2d, 0xe2, 0x18]);
+      for (const [served, bytes] of [
+        ["public", sqlite],
+        [path.join(".next", "static"), sqlite],
+        ["static", wal],
+      ] as const) {
+        const bundle = fakeBundle();
+        const file = path.join(bundle, served);
+        rmSync(file, { recursive: true, force: true });
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, bytes);
+        await refusesData(bundle, dataInBundle(bundle, [served]));
+        expect(readFileSync(file), file).toEqual(bytes);
+      }
+    });
+
     // A data file must never be served, nor get a remedy that deletes it. The build refuses one by
     // name (checkBundle), so one in the bundle came later: a leftover, a hard link, a renamed copy.
     // Checked first, so a database named *.key or *.pem is moved, not deleted (PR #92 round 1,
     // adversarial B and N2), with its own exit code, 25, and the same message with or without HTTPS:
-    // one code never mixes a remedy that deletes with one that must not (PR #92 round 2).
+    // 25's move has its own code, apart from 24's remedies, which may delete (PR #92 round 2).
     it("refuses with exit 25 a database, journal, WAL or backup, by name anywhere in the bundle or by its header in a folder Next serves, asking to move it", async () => {
       const sqlite = Buffer.concat([Buffer.from("SQLite format 3\0", "latin1"), Buffer.alloc(84)]);
       const journal = Buffer.from([0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7, 0, 0, 0, 0]);
@@ -2350,7 +2431,7 @@ describe("confineModuleResolution", { timeout: 30_000 }, () => {
       expect(confineModuleResolution(moduleApi, "/bundle")).toEqual({
         error:
           `이 Node.js(${process.version})에서는 모듈 검색 범위를 서버 폴더로 제한할 수 없습니다. ` +
-          "Node.js 20.6 이상에서 실행해 주세요(데스크톱 앱이라면 앱을 다시 설치하거나 업데이트해 주세요).",
+          "Node.js 20.6 이상에서 실행해 주세요(데스크톱 앱이라면 서버 폴더를 앱 폴더 밖으로 옮긴 뒤 앱을 다시 설치하거나 업데이트해 주세요).",
       });
       expect(moduleApi).toEqual(before);
     }
@@ -2399,7 +2480,7 @@ describe("confineModuleResolution", { timeout: 30_000 }, () => {
     expect(refusal).toEqual({
       error:
         `이 Node.js(${process.version})에서는 모듈 검색 범위를 서버 폴더로 제한할 수 없습니다${advice}` +
-        "(데스크톱 앱이라면 앱을 다시 설치하거나 업데이트해 주세요).",
+        "(데스크톱 앱이라면 서버 폴더를 앱 폴더 밖으로 옮긴 뒤 앱을 다시 설치하거나 업데이트해 주세요).",
     });
     expect(moduleApi._nodeModulePaths).toBe(nodeModulePaths);
     expect(moduleApi._resolveLookupPaths).toBe(resolveLookupPaths);
