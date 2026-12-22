@@ -89,15 +89,16 @@
 //                   BJCP_TLS_DIR, a file named as a database, journal, WAL or
 //                   backup anywhere in the bundle, or one starting with a
 //                   SQLite database, journal or WAL header in a folder Next
-//                   serves without login, or a folder or file in the bundle
-//                   the check can't read, refuses (25; moved out of the bundle
-//                   and BJCP_TLS_DIR, never deleted), and then a *.pem or
-//                   *.key file or a symlink in such a folder (the bundle's
-//                   public/, .next/static/ or static/), or one of those that
-//                   is itself a symlink or isn't a folder, refuses (24). On a
-//                   stop (below), connections still open 10 s after Next's
-//                   close are closed, upgraded ones included, on PORT and on
-//                   Next's own listener alike.
+//                   serves without login or in place of one, or a folder or
+//                   file in the bundle the check can't read, refuses (25;
+//                   moved out of the bundle and BJCP_TLS_DIR, never deleted),
+//                   and then a *.pem or *.key file or a symlink in such a
+//                   folder (the bundle's public/, .next/static/ or static/),
+//                   or one of those folders that is itself a symlink or isn't
+//                   a folder (a file in its place without a data header),
+//                   refuses (24). On a stop (below), connections still open
+//                   10 s after Next's close are closed, upgraded ones
+//                   included, on PORT and on Next's own listener alike.
 //     BJCP_LOCAL_PORT  with BJCP_TLS_DIR: Next's own plain-HTTP port on
 //                   127.0.0.1; default 0 (the OS picks; the ready line says
 //                   which); must differ from PORT
@@ -139,17 +140,20 @@
 //   sockets the entry's real starts there fail (its port check probes ::1).
 //   Tests that skip by operating system, file system or user live in
 //   entry-tls-folder.test.ts, which `npm test` runs and the check doesn't
-//   (#85; scripts/caller-check.test.ts keeps them out). Not yet run on
-//   Windows or Linux; #81's Windows runner is its first run there. On a Node
-//   without `module.registerHooks`, or where `require()` doesn't load ES
-//   modules (`--no-experimental-require-module` in NODE_OPTIONS), it always
-//   fails, by design: such a Node takes the flag rule below instead (#77).
-//   For Electron, use the `electron` npm package's binary at the shipped
-//   version, from the checkout (never inside a packaged app): a binary whose
-//   RunAsNode fuse is off starts the app instead, and a signed, hardened one
-//   refuses vitest's unsigned native addon. Not confined: a worker thread or
-//   Node child process started from the bundle (each has its own loader); the
-//   bundle starts none at run time today.
+//   (#85; scripts/caller-check.test.ts keeps them out). It has passed with
+//   none skipped under Electron 45.8.0's Node (24.24.0) on Linux, macOS
+//   arm64, macOS x64 and Windows x64, on the desktop workflow's runners
+//   (.github/workflows/desktop.yml); no CI job runs it under a plain Node on
+//   Windows or Linux. On a Node without `module.registerHooks`, or where
+//   `require()` doesn't load ES modules (`--no-experimental-require-module`
+//   in NODE_OPTIONS), it always fails, by design: such a Node takes the flag
+//   rule below instead (#77). For Electron, use the `electron` npm package's
+//   binary at the shipped version, from the checkout (never inside a
+//   packaged app): a binary whose RunAsNode fuse is off starts the app
+//   instead, and a signed, hardened one refuses vitest's unsigned native
+//   addon. Not confined: a worker thread or Node child process started from
+//   the bundle (each has its own loader); the bundle starts none at run time
+//   today.
 //
 //   Node flag. Where `require()` loads ES modules by default and
 //   `module.registerHooks` is missing (Node 20.19+ in 20.x, 22.12–22.14 and
@@ -201,14 +205,16 @@
 //   BJCP_TLS_DIR, once the data check (25) has passed: a key or PEM file or a
 //   symlink in a folder Next serves without login (public/, .next/static/,
 //   static/), or one of those folders that is itself a symlink or isn't a
-//   folder, 25 just before Next starts, with or without BJCP_TLS_DIR, and
-//   before the check of 24: a file named as a database, journal, WAL or backup
-//   anywhere in the bundle, or one starting with a SQLite database, journal or
-//   WAL header in a folder Next serves without login (a hard link or a renamed
-//   copy counts), or a folder or file in the bundle the check can't read (a
-//   data file can't be ruled out); its message says to move the file, with the
-//   files named after it, out of the bundle and BJCP_TLS_DIR, never to delete
-//   it, 1 crash (including, with BJCP_TLS_DIR, the HTTPS listener failing to
+//   folder (a file in its place that starts with a data header, or can't be
+//   read, is 25's), 25 just before Next starts, with or without
+//   BJCP_TLS_DIR, and before the check of 24: a file named as a database,
+//   journal, WAL or backup anywhere in the bundle, or one starting with a
+//   SQLite database, journal or WAL header in a folder Next serves without
+//   login or in place of one (a hard link or a renamed copy counts), or a
+//   folder or file in the bundle the check can't read (a data file can't be
+//   ruled out); its message says to move the file, with the files named
+//   after it, out of the bundle and BJCP_TLS_DIR, never to delete it, 1
+//   crash (including, with BJCP_TLS_DIR, the HTTPS listener failing to
 //   listen after Next did, or the OS giving Next's listener PORT itself,
 //   ELOCALPORT; and a stop once the server is ready that nothing listens for
 //   (no SIGTERM cleanup registered), which would leave the server running).
@@ -225,17 +231,24 @@
 //   the stop until the client closes it, or the caller's SIGKILL ends it.
 //   Start the entry with an IPC channel (`fork`, or "ipc" in stdio) and stop
 //   it with `child.disconnect()` alone, then wait for its `exit` event; that
-//   works on every operating system (run on macOS; Windows by reading Node's
-//   docs and libuv; Linux not run), and the caller dying closes the channel
-//   too. On Windows it is the only graceful stop another program can ask for:
-//   Node's `kill()` there ends the process at once, for SIGTERM as for
-//   SIGKILL. With a channel, a SIGTERM or SIGINT is the same stop from the
-//   moment the entry's code runs, which can be up to about 75 ms after `fork`
-//   (macOS; not measured on Windows or Linux); one before that ends the
-//   process by the signal, before anything is touched. Only those two are a
-//   stop: SIGHUP (a terminal closing) and SIGQUIT keep Node's default at any
-//   point and end the process at once. Without a channel (a start by hand)
-//   only a signal stops it, and one before the ready line ends the process at
+//   works on every operating system (run on macOS under Node 22.24.0, and
+//   under Electron 45.8.0's Node (24.24.0) on Linux, macOS and Windows by
+//   the caller check's real-channel tests), and the caller dying closes the
+//   channel too. On Windows, though, a child forked without `detached` (as
+//   the desktop shell forks the entry) is in a job object that ends it
+//   together with its caller (libuv's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, by
+//   reading libuv), racing that close: it may get no drain or only part of
+//   one, and a migration or a VACUUM under way is cut off (committed data
+//   survives, as after a SIGKILL). Still, on Windows `child.disconnect()` is
+//   the only graceful stop another program can ask for: Node's `kill()`
+//   there ends the process at once, for SIGTERM as for SIGKILL. With a
+//   channel, a SIGTERM or SIGINT is the same stop from the moment the
+//   entry's code runs, which can be up to about 75 ms after `fork` (macOS;
+//   not measured on Windows or Linux); one before that ends the process by
+//   the signal, before anything is touched. Only those two are a stop:
+//   SIGHUP (a terminal closing) and SIGQUIT keep Node's default at any point
+//   and end the process at once. Without a channel (a start by hand) only a
+//   signal stops it, and one before the ready line ends the process at
 //   once. A second stop while the first drains (a signal after the channel
 //   closed, or a second signal) changes nothing. A stop asked for while it
 //   starts lets a migration under way finish, and the start's VACUUM (#93) if

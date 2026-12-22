@@ -342,9 +342,11 @@ does.
       test there that returns early on such a read, sets its own `fails` flag
       while it runs, or overwrites its own failed result (`onTestFinished`
       setting it to passed, which vitest reports as a pass); only review does.
-      Not yet run on Windows or Linux; #81's Windows runner is its first run
-      there. A pass is exit 0 **and** this line on stdout, with
-      ` (Electron <version>)` only under Electron:
+      It has passed with none skipped under Electron 45.8.0's Node (24.24.0)
+      on Linux, macOS arm64, macOS x64 and Windows x64, on the desktop
+      workflow's runners (`.github/workflows/desktop.yml`); no CI job runs it
+      under a plain Node on Windows or Linux. A pass is exit 0 **and** this
+      line on stdout, with ` (Electron <version>)` only under Electron:
 
       `caller check passed on Node <version>[ (Electron <version>)], <binary>: Tests  N passed (N), none skipped.`
 
@@ -433,14 +435,19 @@ before the port opens:
 | 21 | The database was refused or couldn't be prepared (see below), including when the database file SQLite opened, or the folder its backups go to, is in the bundle or in `BJCP_TLS_DIR`, or either can't be resolved (checked right after the open, before anything is migrated; a first start leaves an empty file). |
 | 22 | Another program holds the database file, or the backup copy being written next to it (a previous server, a DB browser, an antivirus scan). Close it and start again. |
 | 23 | `PORT`, or a `BJCP_LOCAL_PORT` other than `0`, is already in use. |
-| 24 | The `BJCP_TLS_DIR` folder can't be created, set to owner-only or written (permissions, a full disk, a file in the way); is a symlink or another user's; sits below a folder or link another user could change, or one whose path can't be followed (macOS and Linux); or another start held it, or a crashed start's lock there couldn't be removed, for over 5 s. Also, just before Next starts, with or without `BJCP_TLS_DIR`, once the data check (25) has passed: a key or PEM file or a symlink in a folder Next serves without login (the bundle's `public/`, `.next/static/` or `static/`), or one of those folders that is itself a symlink or isn't a folder. A pair that can't be read is made again, not refused. The database is untouched, except that this last check runs after migrating. |
-| 25 | Just before Next starts, with or without `BJCP_TLS_DIR`, and before the check of 24: a file named as a database, journal, WAL or backup anywhere in the bundle, or one starting with a SQLite database, journal or WAL header in a folder Next serves without login (a hard link or a renamed copy counts), or a folder or file in the bundle the check can't read (a data file can't be ruled out). Its message says to move the file, with the files named after it, out of the bundle and `BJCP_TLS_DIR`, never to delete it. The database is untouched, except that this check runs after migrating. |
+| 24 | The `BJCP_TLS_DIR` folder can't be created, set to owner-only or written (permissions, a full disk, a file in the way); is a symlink or another user's; sits below a folder or link another user could change, or one whose path can't be followed (macOS and Linux); or another start held it, or a crashed start's lock there couldn't be removed, for over 5 s. Also, just before Next starts, with or without `BJCP_TLS_DIR`, once the data check (25) has passed: a key or PEM file or a symlink in a folder Next serves without login (the bundle's `public/`, `.next/static/` or `static/`), or one of those folders that is itself a symlink or isn't a folder (a file in its place that starts with a data header, or can't be read, is 25's). A pair that can't be read is made again, not refused. The database is untouched, except that this last check runs after migrating. |
+| 25 | Just before Next starts, with or without `BJCP_TLS_DIR`, and before the check of 24: a file named as a database, journal, WAL or backup anywhere in the bundle, or one starting with a SQLite database, journal or WAL header in a folder Next serves without login or in place of one (a hard link or a renamed copy counts), or a folder or file in the bundle the check can't read (a data file can't be ruled out). Its message says to move the file, with the files named after it, out of the bundle and `BJCP_TLS_DIR`, never to delete it. The database is untouched, except that this check runs after migrating. |
 | 1 | A crash. This includes Next's own failures, e.g. a port taken between the check and the listen, and with `BJCP_TLS_DIR` the HTTPS listener failing to listen after Next did, or the operating system giving Next's own listener `PORT` itself (`ELOCALPORT`; the entry then closes Next and exits; a restart picks another port); and a stop once the server is ready that nothing listens for (no SIGTERM cleanup registered), which would leave the server running (see "Stopping"). |
 
-No code mixes a remedy that deletes something with one that must not. 25's
-files may hold members' data, so a caller that words its own advice for 25 says
-to move the files the message names, with the files named after them, out of
-the app folder, never to delete them, and not to remove or reinstall the app
+25's remedy, which moves a data file and never deletes it, has its own code,
+apart from 24's, which may delete a key, a link or `BJCP_TLS_DIR`. A refusal
+before 25's check can't rule out data in the bundle, so its message never says
+to delete the server folder or to reinstall the app over it: it has the folder
+moved aside, or out of the app folder, first. Both are rules for the messages'
+wording, not something a code enforces. 25's files may hold members' data, so
+a caller that words its own advice for 25 says to move the files the message
+names, with the files named after them, out of the app folder and
+`BJCP_TLS_DIR`, never to delete them, and not to remove or reinstall the app
 before that: removing the app deletes the bundle and every file in it.
 
 **Stopping.** Once the server is ready, a stop runs Next's own cleanup:
@@ -455,18 +462,25 @@ client closes it, or the caller's SIGKILL ends it.
 - **How to ask.** Start the entry with an IPC channel (`fork`, or `"ipc"` in
   `stdio`, as the desktop shell does) and stop it with `child.disconnect()`
   alone, then wait for its `exit` event. That works on every operating
-  system (run on macOS; Windows by reading Node's docs and libuv; Linux not
-  run), and the caller dying closes the channel too. On Windows it is the
-  only graceful stop another program can ask for, since Node's `kill()`
-  there ends the process at once, for SIGTERM as for SIGKILL. With a channel, a
-  SIGTERM or SIGINT (Ctrl+C in a terminal) is the same stop from the moment the
-  entry's code runs, which can be up to about 75 ms after `fork` (macOS; not
-  measured on Windows or Linux); one before that ends the process by the
-  signal, before anything is touched. Only those two are a stop: SIGHUP (sent
-  when a terminal closes) and SIGQUIT keep Node's default at any point, ending
-  the process at once, mid-migration or mid-request. Without a channel (a start
-  by hand) only a signal stops it, and one before the ready line ends the
-  process at once, whatever it was doing.
+  system (run on macOS under Node 22.24.0, and under Electron 45.8.0's Node
+  (24.24.0) on Linux, macOS and Windows by the caller check's real-channel
+  tests), and the caller dying closes the channel too. On Windows, though, a
+  child forked without `detached` (as the desktop shell forks the entry) is
+  in a job object that ends it together with its caller (libuv's
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, by reading libuv), racing that close:
+  it may get no drain or only part of one, and a migration or a VACUUM under
+  way is cut off (committed data survives, as after a SIGKILL). Still, on
+  Windows `child.disconnect()` is the only graceful stop another program can
+  ask for, since Node's `kill()` there ends the process at once, for SIGTERM
+  as for SIGKILL. With a channel, a SIGTERM or SIGINT (Ctrl+C in a terminal)
+  is the same stop from the moment the entry's code runs, which can be up to
+  about 75 ms after `fork` (macOS; not measured on Windows or Linux); one
+  before that ends the process by the signal, before anything is touched.
+  Only those two are a stop: SIGHUP (sent when a terminal closes) and SIGQUIT
+  keep Node's default at any point, ending the process at once, mid-migration
+  or mid-request. Without a channel (a start by hand) only a signal stops it,
+  and one before the ready line ends the process at once, whatever it was
+  doing.
 - **Twice.** A second stop while the first one drains (a signal after the
   channel closed, or a second signal) changes nothing: the cleanup runs
   once, and the process still exits 0.
@@ -590,21 +604,23 @@ ready line's `local`), and its requests to itself stay there.
   a key or certificate is replaced by a new pair. Just before Next starts, the
   entry first refuses (exit 25) a file named as a database, journal, WAL or
   backup anywhere in the bundle, or one in a folder Next serves to anyone
-  without login that starts with a SQLite database, journal or WAL header,
-  whatever its name (a hard link or a renamed copy counts), or a folder or file
-  in the bundle it can't read: such a file may hold members' data, and the
-  message says to move it, with the files named after it, out of the server
-  folder and `BJCP_TLS_DIR`, never to delete it. Then it refuses (exit 24)
-  while a folder Next serves without login (the bundle's `public/`,
-  `.next/static/` or a legacy `static/`) holds a `*.pem` or `*.key` file or any
-  symlink, is itself a symlink, or isn't a folder: Next follows links there,
-  and the build leaves none. It does so without `BJCP_TLS_DIR` too, since a
-  link there could serve the database. A message about a link in such a folder
-  says to delete the link alone: `rm` of the link's path with a trailing `/`
-  deletes what it leads to on macOS and keeps the link. When `public/` or
-  `.next/static/` is itself a link, the message says instead to move the server
-  folder aside under another name, never to delete it, and copy it again
-  (reinstall the app), since the build's folder must be there. The check runs
+  without login, or in place of such a folder, that starts with a SQLite
+  database, journal or WAL header, whatever its name (a hard link or a renamed
+  copy counts), or a folder or file in the bundle it can't read: such a file
+  may hold members' data, and the message says to move it, with the files
+  named after it, out of the server folder and `BJCP_TLS_DIR`, never to delete
+  it. Then it refuses (exit 24) while a folder Next serves without login (the
+  bundle's `public/`, `.next/static/` or a legacy `static/`) holds a `*.pem` or
+  `*.key` file or any symlink, is itself a symlink, or isn't a folder (a file
+  in its place that 25's check has read and found no data header in): Next
+  follows links there, and the build leaves none. It does so without
+  `BJCP_TLS_DIR` too, since a link there could serve the database. A message
+  about a link in such a folder says to delete the link alone: `rm` of the
+  link's path with a trailing `/` deletes what it leads to on macOS and keeps
+  the link. When `public/` or `.next/static/` is itself a link, the message
+  says instead to move the server folder aside under another name, never to
+  delete it, and copy it again (for the app, move it out of the app folder,
+  then reinstall), since the build's folder must be there. The check runs
   once, just before Next starts: it isn't a boundary against anyone who can
   write the bundle folder, who could swap a served file for a link to `key.pem`
   at any time. Keep the bundle writable only by the account that runs it. Never
