@@ -9,7 +9,9 @@ import type { AppPaths } from "./paths";
  * `DATABASE_URL`, `PORT`, `HOSTNAME`, `BJCP_TLS_DIR` and `BJCP_LOCAL_PORT`;
  * the platform needs `PATH`, `HOME` or `USERPROFILE`, and `SystemRoot` on
  * Windows; `ELECTRON_RUN_AS_NODE` makes the Electron binary run the entry as
- * Node (Electron's `fork` adds it too, D2).
+ * Node (Electron's `fork` adds it too, D2); `SQLITE_TMPDIR` keeps SQLite's
+ * temporary files (a VACUUM's copy of the whole database) in the data
+ * folder. Never `TMPDIR` for that: Node's `os.tmpdir()` follows it.
  *
  * Everything else stays out, because it reaches Node, Next and Prisma in the
  * entry's own process: `NODE_OPTIONS` (preloads, `--heapsnapshot-signal`,
@@ -59,6 +61,7 @@ export const SERVER_ENV_KEYS = [
   "BJCP_TLS_DIR",
   "BJCP_LOCAL_PORT",
   "ELECTRON_RUN_AS_NODE",
+  "SQLITE_TMPDIR",
   "PATH",
   "HOME",
   "USERPROFILE",
@@ -84,12 +87,13 @@ function platformVar(env: Readonly<Record<string, string | undefined>>, name: st
  * The entry's whole environment: exactly `SERVER_ENV_KEYS`, never a copy of
  * the shell's. `BJCP_TLS_DIR` is always set, so the HTTPS front bounds every
  * stop (10 s), and `BJCP_LOCAL_PORT` is `0`, so the OS picks the window's
- * loopback port.
+ * loopback port. `SQLITE_TMPDIR` is set on every OS (Windows' SQLite ignores
+ * it), and the folder must exist before the fork (`prepareFolders`).
  */
 export function buildServerEnv(input: {
   platform: NodeJS.Platform;
   parentEnv: Readonly<Record<string, string | undefined>>;
-  paths: Pick<AppPaths, "database" | "tls">;
+  paths: Pick<AppPaths, "database" | "tls" | "sqliteTemp">;
   port: number;
 }): ServerEnv {
   const { platform, parentEnv, paths, port } = input;
@@ -106,6 +110,7 @@ export function buildServerEnv(input: {
     BJCP_TLS_DIR: paths.tls,
     BJCP_LOCAL_PORT: "0",
     ELECTRON_RUN_AS_NODE: "1",
+    SQLITE_TMPDIR: paths.sqliteTemp,
   };
   const pathVar = platformVar(parentEnv, "PATH", platform);
   if (pathVar !== undefined) env.PATH = pathVar;

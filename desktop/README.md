@@ -40,6 +40,29 @@ release workflow (#62).
 ## Data
 
 Kept in `~/Library/Application Support/BeerMockJudge` (macOS) or
-`%LOCALAPPDATA%\BeerMockJudge` (Windows): `data/` (the database and the server's
-pre-migration copies), `tls/` (the HTTPS certificate; excluded from Time
-Machine), `logs/` and `settings.json`. Uninstalling leaves it in place.
+`%LOCALAPPDATA%\BeerMockJudge` (Windows). Uninstalling leaves it in place.
+
+- `data/`: the database and the server's pre-migration copies, and
+  `data/sqlite-tmp/`, where the server's SQLite puts its temporary files on
+  macOS (`SQLITE_TMPDIR`; a VACUUM's copy of the whole database among them,
+  which would otherwise go to the shared `/var/tmp`) while that folder
+  exists. The app makes it again at every start; removed while the app runs,
+  the next copy goes to `/var/tmp`. Windows' SQLite ignores that variable and
+  uses the account's temp folder (`%TEMP%`).
+- `tls/`: the HTTPS certificate and its private key.
+- `session-data/`: what the window's Chromium keeps (Electron's
+  `sessionData`): the cookie database with the session cookie in plain text
+  (cookie encryption is off), at the folder's top on macOS and in its
+  `Network/` on Windows, and Local Storage, the caches and the rest.
+  Chromium's few other files, the single-instance lock among them, stay in
+  the app folder itself.
+- `logs/`: the server's output and the app's own events, with the home folder
+  written as `~`. It can still hold member data, so the dialogs that ask for
+  it say to check it before sending it.
+- `settings.json`.
+
+On macOS the app excludes `tls/` and `session-data/` from Time Machine at
+every launch. Other backup tools can still copy them. A version before
+`session-data/` kept the cookie database in the app folder itself (macOS) or
+its `Network/` (Windows); the app removes those `Cookies` and
+`Cookies-journal` files at launch, so after updating you log in once more.

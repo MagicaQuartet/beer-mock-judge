@@ -6,9 +6,15 @@
 //
 // Starts the app with BEER_MOCK_JUDGE_SMOKE_DIR=<dir>, which keeps its data in
 // <dir>/BeerMockJudge and runs src/smoke.ts inside it: the window's origin and
-// isolation, a signup and its Secure cookie on http://127.0.0.1, a restart on
-// a new port keeping the session, blocked navigation and window.open, the
-// server child's env, permission model and file limit, and the backup's
+// isolation, a signup and its Secure cookie on http://127.0.0.1 (written in
+// session-data/, with the cookie files of an earlier version, which this
+// driver plants first, removed), a restart on a new port keeping the session
+// with the history cleared, blocked navigation and window.open (other
+// loopback addresses included), renderer crashes (reloaded, then given up
+// on, then brought back by the menu's 다시 불러오기), a server killed on a
+// page and started again from its dialog onto that page, SQLite's temporary
+// folder, the Time Machine exclusions (macOS), the log's home folder as ~,
+// the server child's env, permission model and file limit, and the backup's
 // protected folders and copy. The app quits itself and writes
 // <dir>/smoke-report.json. This driver then checks the report, that the app
 // exited 0, that the install folder the app protects from backups is the one
@@ -22,7 +28,7 @@
 // real folder left as it was (src/smoke-dir.ts). On a timeout it kills the
 // app, or the second, by its PID.
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -99,6 +105,14 @@ const realAfter = realSnapshot();
 const logFile = path.join(dir, "BeerMockJudge", "logs", "main.log");
 const LAUNCH_LINE = /맥주 모의 심사 \S+ 시작 \(Electron /;
 const launchLines = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter((line) => LAUNCH_LINE.test(line)).length : 0);
+// Where versions before session-data/ had Chromium keep the cookie database (userData itself on
+// macOS, its Network/ on Windows): the app removes these at launch, and the in-app smoke checks
+// that none is left (src/smoke.ts).
+for (const name of ["Cookies", "Cookies-journal", path.join("Network", "Cookies"), path.join("Network", "Cookies-journal")]) {
+  const file = path.join(dir, "BeerMockJudge", name);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, "planted by desktop/smoke/run-app.mjs\n");
+}
 let firstDone = false;
 const first = launch(timeoutMs).then((result) => {
   firstDone = true;

@@ -11,6 +11,8 @@
 //   navigation.ts  the navigation and permission policy (§7)
 //   pages.ts       the window's settings and the status page
 //   menu.ts        the menu (§8); backup.ts "백업 만들기…"; log.ts the log
+//   recovery.ts    what the window shows (the server's page, the status page), and
+//                  what it loads again after a renderer crash or "다시 불러오기"
 //   backup-target.ts where a backup may go (#111), folder-check.ts the check
 //   smoke-dir.ts   BEER_MOCK_JUDGE_SMOKE_DIR and its refusal of the real folder
 //   smoke.ts       the CI smoke run, only with BEER_MOCK_JUDGE_SMOKE_DIR set
@@ -18,6 +20,7 @@ import { execFile, fork } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs";
 import Module from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { app, BrowserWindow, dialog, Menu, type MessageBoxOptions, session, shell, type WebContents } from "electron";
 import {
@@ -35,14 +38,15 @@ import {
 } from "./backup";
 import { backupTargets, cloudSyncFor, runningLayout } from "./backup-target";
 import { KILL_AFTER_MS, PORT_TRIES, SLOW_PROMPT_MS, SLOW_START_HINT_MS } from "./constants";
-import { exitOutcome, NO_REGISTER_HOOKS } from "./exit-dialog";
+import { exitOutcome, NO_REGISTER_HOOKS, startFailureMessage } from "./exit-dialog";
 import { nodeIdentityFs } from "./folder-check";
-import { createRotatingLog, logLine } from "./log";
+import { createRotatingLog, homeRedactor, LOG_FILES, LOG_MAX_BYTES, logLine } from "./log";
 import { APP_NAME, menuTemplate } from "./menu";
 import { navigationDecision, originOf, permissionAllowed } from "./navigation";
 import { statusPage, windowPreferences } from "./pages";
-import { appPaths, prepareFolders, userDataFolder } from "./paths";
+import { appPaths, prepareFolders, removeEarlierCookies, timeMachineExclusions, userDataFolder } from "./paths";
 import { portCandidates } from "./ports";
+import { RELOAD_BUTTONS, RELOAD_CANCEL, RELOAD_DETAIL, RELOAD_MESSAGE, RELOAD_PROCEED, STARTING_MESSAGE, WindowPages } from "./recovery";
 import { buildServerEnv, serverExecArgv, serverForkOptions } from "./server-env";
 import { loadSettings } from "./settings";
 import { startSmoke, type SmokeHooks } from "./smoke";
@@ -69,9 +73,24 @@ if (smokeRefusal !== null) {
   app.exit(SMOKE_DIR_REFUSED_EXIT);
 }
 const userData = smokeDir ? smokeUserData(smokeDir) : realUserData();
-// Before `ready`, and before the single-instance lock, which is per userData.
-if (smokeRefusal === null) app.setPath("userData", userData);
 const paths = appPaths(userData);
+/** Why Chromium's session data couldn't have its own folder: main() stops on it, before `ready`. */
+let sessionDataError: unknown = null;
+if (smokeRefusal === null) {
+  // Before `ready`, and before the single-instance lock, which is per userData.
+  app.setPath("userData", userData);
+  // Before `ready` too: Electron reads it when it makes the default session. Chromium's session
+  // data, the session cookie among it, goes in its own folder, 0700 and excluded from Time Machine
+  // (paths.ts `sessionData`), never userData itself, where macOS's Chromium keeps the cookie
+  // otherwise. The folders are made first, owner-only before Chromium writes in them (and
+  // Electron's docs say setPath refuses a missing folder).
+  try {
+    prepareFolders(paths, fs, process.platform);
+    app.setPath("sessionData", paths.sessionData);
+  } catch (error) {
+    sessionDataError = error;
+  }
+}
 const devTools = !app.isPackaged;
 const serverDir = app.isPackaged ? path.join(process.resourcesPath, "server") : path.resolve(app.getAppPath(), "..", "dist", "server");
 const noticesFile = app.isPackaged
@@ -88,19 +107,37 @@ const chromiumLicenses =
 const backupLayout = runningLayout(process, serverDir, paths);
 const backupCheck = backupTargets(backupLayout, nodeIdentityFs);
 
-const log = createRotatingLog(paths.log, fs);
+/** The account's home folder, which the log writes as `~` (`homeRedactor`); none if the OS can't say. */
+function homeFolder(): string {
+  try {
+    return os.homedir();
+  } catch {
+    return "";
+  }
+}
+
+/** The home folder as `~`, in the log and in the server message a dialog shows. */
+const redactHome = homeRedactor(homeFolder(), process.platform);
+const log = createRotatingLog(paths.log, fs, LOG_MAX_BYTES, LOG_FILES, redactHome);
 function event(text: string): void {
   log.write(logLine(new Date(), text));
 }
 
 let win: BrowserWindow | null = null;
-/** The only origin the window may show: the current child's `local`, once ready. */
-let allowedOrigin: string | null = null;
-/** The page to show again after a restart (path, query and hash on the local origin). */
-let resumePath = "/";
 let quitState: "running" | "stopping" | "done" = "running";
 let startTimers: NodeJS.Timeout[] = [];
 let smoke: SmokeHooks | null = null;
+/** What the window shows, and the only origin it may show (`pages.allowedOrigin`): recovery.ts. */
+const pages = new WindowPages(
+  {
+    url: () => (win && !win.isDestroyed() ? win.webContents.getURL() : null),
+    load: (url) => (win && !win.isDestroyed() ? win.loadURL(url).catch(() => undefined) : Promise.resolve()),
+    clearHistory: () => {
+      if (win && !win.isDestroyed()) win.webContents.navigationHistory.clear();
+    },
+  },
+  statusPage,
+);
 
 /** A message box on the window when there is one. */
 async function messageBox(options: MessageBoxOptions): Promise<number> {
@@ -108,16 +145,39 @@ async function messageBox(options: MessageBoxOptions): Promise<number> {
   return result.response;
 }
 
-function showStatus(message: string, hint: string | null = null): void {
-  if (win && !win.isDestroyed()) void win.loadURL(statusPage(message, hint));
-}
+/** One reload question at a time: macOS keeps the menu live while a sheet is open. */
+let reloadAsking = false;
 
-function rememberPage(): void {
-  if (!win || win.isDestroyed() || allowedOrigin === null) return;
-  const url = win.webContents.getURL();
-  if (originOf(url) !== allowedOrigin) return;
-  const parsed = new URL(url);
-  resumePath = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+/**
+ * "다시 불러오기" (⌘R / Ctrl+R): the current server's page the window was on,
+ * or the status page while none is ready, never `webContents.reload()`
+ * (recovery.ts). Over a server page it asks first, since the load drops a
+ * sheet being written (`reloadAsks`); the smoke answers 취소. Nothing while
+ * quitting.
+ */
+async function reload(): Promise<void> {
+  if (!win || win.isDestroyed() || quitState !== "running" || reloadAsking) return;
+  if (pages.reloadAsks(win.webContents.isCrashed())) {
+    reloadAsking = true;
+    let answer: number;
+    try {
+      answer = smoke
+        ? RELOAD_CANCEL
+        : await messageBox({
+            type: "question",
+            title: APP_NAME,
+            message: RELOAD_MESSAGE,
+            detail: RELOAD_DETAIL,
+            buttons: [...RELOAD_BUTTONS],
+            defaultId: RELOAD_CANCEL,
+            cancelId: RELOAD_CANCEL,
+          });
+    } finally {
+      reloadAsking = false;
+    }
+    if (answer !== RELOAD_PROCEED || quitState !== "running") return;
+  }
+  pages.reload();
 }
 
 function clearStartTimers(): void {
@@ -150,32 +210,39 @@ const supervisor = new ServerSupervisor(
   {
     ready(ready) {
       clearStartTimers();
-      allowedOrigin = ready.local;
       // Origins only: a page path can hold an invite code.
       event(`서버 준비: ${ready.local} (HTTPS PORT ${ready.port}, 인증서 ${ready.regenerated ? "새로 만듦" : "유지"})`);
-      if (win && !win.isDestroyed()) void win.loadURL(`${ready.local}${resumePath}`);
+      // Every start comes here: the first, a restart, a backup's and a crash's "다시 시작".
+      pages.serverReady(ready.local);
       smoke?.serverReady(ready);
     },
     failed(exit, context) {
       clearStartTimers();
-      allowedOrigin = null;
+      // First: the page to come back to after "다시 시작" (recovery.ts).
+      pages.serverGone();
       if (quitState !== "running") return;
-      const outcome = exitOutcome(exit, { logPath: paths.log, stderrTail: context.stderrTail, triedPorts: context.triedPorts, portTries: PORT_TRIES });
+      const outcome = exitOutcome(exit, {
+        logPath: paths.log,
+        stderrTail: context.stderrTail,
+        redact: redactHome,
+        triedPorts: context.triedPorts,
+        portTries: PORT_TRIES,
+      });
       if (outcome.kind === "next-port") return;
       event(`서버 실패: ${outcome.message}`);
       smoke?.serverFailed(outcome.message);
-      showStatus(outcome.message);
+      pages.showStatus(outcome.message);
       void (async () => {
         const buttons = outcome.restart ? ["다시 시작", "종료"] : ["종료"];
         const response = smoke
-          ? buttons.length - 1
+          ? smoke.failureAnswer(buttons)
           : await messageBox({ type: "error", title: outcome.title, message: outcome.message, detail: outcome.detail, buttons, defaultId: 0, cancelId: buttons.length - 1 });
         if (outcome.restart && response === 0) startServer();
         else app.quit();
       })();
     },
     stopped(exit) {
-      allowedOrigin = null;
+      pages.serverGone();
       event(`서버 종료 확인 (${exit.signal ?? `코드 ${exit.code}`}${exit.killedByUs ? ", 강제 종료" : ""})`);
       smoke?.serverStopped(exit);
     },
@@ -203,11 +270,10 @@ function startServer(): void {
       renameSync(temp, file);
     },
   });
-  allowedOrigin = null;
-  showStatus("맥주 모의 심사를 준비하는 중입니다…");
+  pages.showStatus(STARTING_MESSAGE);
   clearStartTimers();
   startTimers.push(
-    setTimeout(() => showStatus("맥주 모의 심사를 준비하는 중입니다…", "업데이트 후 데이터를 정리하는 중일 수 있습니다. 조금만 기다려 주세요."), SLOW_START_HINT_MS),
+    setTimeout(() => pages.showStatus(STARTING_MESSAGE, "업데이트 후 데이터를 정리하는 중일 수 있습니다. 조금만 기다려 주세요."), SLOW_START_HINT_MS),
     setTimeout(() => void slowStartPrompt(), SLOW_PROMPT_MS),
   );
   supervisor.start(portCandidates(settings.port));
@@ -231,9 +297,8 @@ async function slowStartPrompt(): Promise<void> {
 /** Stops the server and waits for its exit, offering "강제 종료" every 3 minutes, never killing on its own. */
 async function stopServer(reason: string): Promise<void> {
   clearStartTimers();
-  rememberPage();
-  allowedOrigin = null;
-  showStatus(reason);
+  pages.serverGone();
+  pages.showStatus(reason);
   let waiting = true;
   const prompt = async (): Promise<void> => {
     if (!waiting || smoke) return;
@@ -381,20 +446,20 @@ function guardContents(contents: WebContents): void {
   // skips will-navigate once it is prevented: the system browser opens here,
   // for a top-level navigation only (Windows runner, PR #91).
   contents.on("will-frame-navigate", (navigation) => {
-    const decision = navigationDecision(navigation.url, allowedOrigin);
+    const decision = navigationDecision(navigation.url, pages.allowedOrigin);
     if (decision === "allow") return;
     navigation.preventDefault();
     if (decision === "external" && navigation.isMainFrame) openExternal(navigation.url);
   });
   contents.on("will-navigate", (navigation) => {
-    if (navigationDecision(navigation.url, allowedOrigin) !== "allow") navigation.preventDefault();
+    if (navigationDecision(navigation.url, pages.allowedOrigin) !== "allow") navigation.preventDefault();
   });
   contents.on("will-redirect", (navigation) => {
-    if (navigationDecision(navigation.url, allowedOrigin) !== "allow") navigation.preventDefault();
+    if (navigationDecision(navigation.url, pages.allowedOrigin) !== "allow") navigation.preventDefault();
   });
   contents.on("will-attach-webview", (attach) => attach.preventDefault());
   contents.setWindowOpenHandler(({ url }) => {
-    if (navigationDecision(url, allowedOrigin) === "external") openExternal(url);
+    if (navigationDecision(url, pages.allowedOrigin) === "external") openExternal(url);
     return { action: "deny" };
   });
 }
@@ -412,24 +477,60 @@ function createWindow(): BrowserWindow {
   window.on("closed", () => {
     if (win === window) win = null;
   });
+  // The page's process died (a crash, the OS ending it for memory): load the page again a few
+  // times, then show a message instead (recovery.ts). Nothing while quitting.
+  window.webContents.on("render-process-gone", (_event, details) => {
+    if (quitState !== "running" || win !== window || window.isDestroyed()) return;
+    // The reason only: the page's address can hold an invite code.
+    event(`창의 화면 프로세스가 종료되었습니다 (${details.reason})`);
+    // Outside `smoke?.`, whose short circuit would skip it with no smoke.
+    const action = pages.rendererGone(Date.now());
+    smoke?.rendererGone(details.reason, action);
+  });
   return window;
 }
 
-function excludeFromTimeMachine(folder: string): void {
+/**
+ * Excludes `timeMachineExclusions` from Time Machine (macOS), at every launch:
+ * a sticky exclusion is an attribute on the folder, which a folder made again
+ * doesn't have. Each is made again if it went missing since `prepareFolders`,
+ * since `tmutil` can't exclude a folder that doesn't exist. No root needed.
+ */
+function excludeFromTimeMachine(folders: string[]): void {
   if (process.platform !== "darwin") return;
-  // A sticky exclusion (an attribute on the folder): no root needed.
-  execFile("/usr/bin/tmutil", ["addexclusion", folder], (error) => {
-    if (error) event(`tls 폴더를 Time Machine 백업에서 제외하지 못했습니다: ${error.message}`);
-  });
+  for (const folder of folders) {
+    const name = path.basename(folder);
+    try {
+      fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    } catch (error) {
+      event(`${name} 폴더를 만들지 못해 Time Machine 백업에서 제외하지 못했습니다 (${(error as NodeJS.ErrnoException).code ?? "오류"}).`);
+      continue;
+    }
+    execFile("/usr/bin/tmutil", ["addexclusion", folder], (error) => {
+      if (error) event(`${name} 폴더를 Time Machine 백업에서 제외하지 못했습니다: ${error.message}`);
+    });
+  }
+}
+
+/** An earlier version's cookie files (paths.ts `removeEarlierCookies`), with what was done in the log. */
+function removeOldCookies(): void {
+  const { removed, failed } = removeEarlierCookies(paths.userData, fs);
+  const name = (file: string) => path.relative(paths.userData, file);
+  if (removed.length > 0) event(`이전 버전이 남긴 로그인 쿠키 파일을 지웠습니다: ${removed.map(name).join(", ")}`);
+  for (const { file, code } of failed) event(`이전 버전이 남긴 로그인 쿠키 파일을 지우지 못했습니다: ${name(file)} (${code})`);
 }
 
 async function main(): Promise<void> {
+  // Never on Chromium's default, userData itself, which Time Machine backs up: the start-failure
+  // dialog instead (below), before `ready`.
+  if (sessionDataError !== null) throw sessionDataError;
   await app.whenReady();
-  prepareFolders(paths, fs, process.platform);
+  // The folders were made before `ready` (above), and are made again before every fork.
   // A backup cut short leaves a full copy in the app folder (writeBackup).
   removeBackupWork(paths.userData);
-  excludeFromTimeMachine(paths.tls);
+  excludeFromTimeMachine(timeMachineExclusions(paths));
   event(`맥주 모의 심사 ${app.getVersion()} 시작 (Electron ${process.versions.electron}, Node.js ${process.versions.node})`);
+  removeOldCookies();
 
   const ses = session.defaultSession;
   // In the same turn as this first access, on every launch: the Session
@@ -440,9 +541,9 @@ async function main(): Promise<void> {
   // drops the queued loads. A no-op on macOS, which uses the OS checker.
   ses.setSpellCheckerLanguages([]);
   ses.setPermissionRequestHandler((_contents, permission, callback, details) =>
-    callback(permissionAllowed(permission, originOf(details.requestingUrl), allowedOrigin)),
+    callback(permissionAllowed(permission, originOf(details.requestingUrl), pages.allowedOrigin)),
   );
-  ses.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permissionAllowed(permission, originOf(requestingOrigin), allowedOrigin));
+  ses.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permissionAllowed(permission, originOf(requestingOrigin), pages.allowedOrigin));
 
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
@@ -453,6 +554,7 @@ async function main(): Promise<void> {
           openDataFolder: () => void shell.openPath(paths.data),
           backup: () => void backup(),
           openLogFolder: () => void shell.openPath(paths.logs),
+          reload: () => void reload(),
           quit: () => app.quit(),
         },
         devTools,
@@ -470,8 +572,9 @@ async function main(): Promise<void> {
       backup: { layout: backupLayout, targets: backupCheck },
       restart: () => restartServer("서버를 다시 시작하는 중입니다…"),
       quit: () => app.quit(),
-      allowedOrigin: () => allowedOrigin,
+      allowedOrigin: () => pages.allowedOrigin,
       pid: () => supervisor.pid,
+      logEvent: event,
     });
   }
   startServer();
@@ -509,7 +612,7 @@ if (smokeRefusal === null) {
   } else {
     main().catch((error: unknown) => {
       event(`시작 실패: ${error instanceof Error ? error.message : String(error)}`);
-      dialog.showErrorBox(APP_NAME, `맥주 모의 심사를 시작하지 못했습니다.\n\n로그 파일: ${paths.log}`);
+      dialog.showErrorBox(APP_NAME, startFailureMessage(paths.log));
       app.exit(1);
     });
   }

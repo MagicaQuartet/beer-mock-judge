@@ -33,6 +33,8 @@ const HOSTILE = {
   BJCP_LOCAL_PORT: "3001",
   ELECTRON_RUN_AS_NODE: "0",
   TMPDIR: "/tmp",
+  SQLITE_TMPDIR: "/var/tmp",
+  TMP: "C:\\Temp",
   LANG: "ko_KR.UTF-8",
 };
 
@@ -50,6 +52,7 @@ describe("buildServerEnv", () => {
       BJCP_TLS_DIR: "/Users/me/Library/Application Support/BeerMockJudge/tls",
       BJCP_LOCAL_PORT: "0",
       ELECTRON_RUN_AS_NODE: "1",
+      SQLITE_TMPDIR: "/Users/me/Library/Application Support/BeerMockJudge/data/sqlite-tmp",
       PATH: "/usr/bin:/bin",
       HOME: "/Users/me",
     });
@@ -70,6 +73,7 @@ describe("buildServerEnv", () => {
       BJCP_TLS_DIR: "C:\\Users\\김\\AppData\\Local\\BeerMockJudge\\tls",
       BJCP_LOCAL_PORT: "0",
       ELECTRON_RUN_AS_NODE: "1",
+      SQLITE_TMPDIR: "C:\\Users\\김\\AppData\\Local\\BeerMockJudge\\data\\sqlite-tmp",
       PATH: "C:\\Windows\\system32",
       USERPROFILE: "C:\\Users\\김",
       SystemRoot: "C:\\Windows",
@@ -87,6 +91,20 @@ describe("buildServerEnv", () => {
       expect(SERVER_ENV_KEYS).not.toContain("BJCP_LAN_HTTP");
       expect(SERVER_ENV_KEYS).not.toContain("BJCP_LAN_ORIGIN");
     }
+  });
+
+  // A VACUUM copies the whole database to SQLite's temporary folder, which on macOS is the
+  // shared /var/tmp unless SQLITE_TMPDIR names another. TMPDIR would move os.tmpdir() too.
+  it("sets SQLITE_TMPDIR to the folder inside data/, on every platform, and never TMPDIR, TMP or TEMP", () => {
+    for (const platform of ["darwin", "linux", "win32"] as const) {
+      const paths = platform === "win32" ? win : mac;
+      const env = buildServerEnv({ platform, parentEnv: HOSTILE, paths, port: 20000 });
+      expect(env.SQLITE_TMPDIR).toBe(paths.sqliteTemp);
+      expect(paths.sqliteTemp).toBe((platform === "win32" ? path.win32 : path.posix).join(paths.data, "sqlite-tmp"));
+      for (const key of ["TMPDIR", "TMP", "TEMP"]) expect(env).not.toHaveProperty(key);
+    }
+    expect(SERVER_ENV_KEYS).toContain("SQLITE_TMPDIR");
+    for (const key of ["TMPDIR", "TMP", "TEMP"]) expect(SERVER_ENV_KEYS).not.toContain(key);
   });
 
   it("leaves out platform variables the shell doesn't have", () => {
