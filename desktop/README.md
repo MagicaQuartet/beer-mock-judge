@@ -14,7 +14,8 @@ in #61). Sharing over Wi-Fi is #82.
 - `scripts/`: the esbuild build of the main process, the installer build
   (`dist.ts` and its packaging checks), the licence notices and the icon.
 - `smoke/`: the drivers CI runs against the packaged app
-  (`.github/workflows/desktop.yml`).
+  (`.github/workflows/desktop.yml`): what each one checks, and how a check
+  fails closed, is in [`smoke/README.md`](smoke/README.md).
 
 ## Commands
 
