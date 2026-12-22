@@ -17,15 +17,34 @@ const UNFINISHED = [ROOM_STATUS.LOBBY, ROOM_STATUS.JUDGING];
 /** "Some participant other than the deleting user." */
 const others = (userId: string) => ({ userId: { not: userId } });
 
-/** Delete `userId` and clean up their rooms atomically. Idempotent (a gone user is a no-op). */
+/**
+ * Delete `userId` and clean up their rooms atomically. Idempotent (a gone user is a no-op).
+ *
+ * Everything this transaction deletes is overwritten with zeros in the
+ * database file (#93): Prisma's SQLite is built without SECURE_DELETE, so a
+ * plain delete leaves the rows' bytes in free space. The deleting action then
+ * VACUUMs (`vacuumDatabase`) for what earlier updates left there.
+ */
 export async function deleteUserAccount(
   db: Pick<PrismaClient, "$transaction">,
   userId: string,
 ): Promise<void> {
   await db.$transaction(async (tx) => {
-    await cleanupRoomsForDeletedUser(tx, userId);
-    // 7. Delete the user. Sessions cascade; Room.headUserId is SetNull.
-    await tx.user.deleteMany({ where: { id: userId } });
+    // First, so every step below is wiped. Per connection, and the interactive
+    // transaction holds one; ON, not FAST, which leaves freed and overflow pages
+    // (long comments) as they were. It returns a row, hence $queryRaw.
+    await tx.$queryRaw`PRAGMA secure_delete=ON`;
+    try {
+      await cleanupRoomsForDeletedUser(tx, userId);
+      // 7. Delete the user. Sessions cascade; Room.headUserId is SetNull.
+      await tx.user.deleteMany({ where: { id: userId } });
+    } catch (error) {
+      await tx.$queryRaw`PRAGMA secure_delete=OFF`.catch(() => undefined);
+      throw error;
+    }
+    // Off again, so other writes on this connection behave the same whether or
+    // not a deletion ran on it; the pages above are already zeroed.
+    await tx.$queryRaw`PRAGMA secure_delete=OFF`;
     // Explicit options (#27, PR #37): the User cascade includes the imported
     // archive, bounded per user (MAX_ARCHIVED_*) so it deletes well inside the
     // timeout at the bound (measured: decisions.md "Per-user archive row

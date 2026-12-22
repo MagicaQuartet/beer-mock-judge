@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { createTestDb } from "@/test/sqlite";
@@ -498,6 +500,8 @@ describe("deleteUserAccount", () => {
 
     expect(await Promise.all([solo, shared, joined].map((r) => roomSnapshot(db, r.id)))).toEqual(snapshots);
     expect(await db.user.findUnique({ where: { id: me.id } })).not.toBeNull();
+    // #93: secure_delete is per connection and not transactional; the failed deletion turned it off again.
+    expect(await db.$queryRaw`PRAGMA secure_delete`).toEqual([{ secure_delete: BigInt(0) }]);
   });
 
   it("is idempotent", async () => {
@@ -505,5 +509,83 @@ describe("deleteUserAccount", () => {
     await makeRoom(db, me.id);
     await deleteUserAccount(db, me.id);
     await expect(deleteUserAccount(db, me.id)).resolves.toBeUndefined();
+  });
+});
+
+// #93: Prisma's SQLite has no SECURE_DELETE, so a plain delete leaves the rows' bytes in the
+// file's free space. The deletion overwrites what it deletes (`PRAGMA secure_delete=ON`); the
+// VACUUM after it (src/lib/vacuum.ts) is tested in vacuum.test.ts and the action's test.
+describe("deleteUserAccount: the deleted member's rows leave the database file (#93)", () => {
+  /** A distinctive ASCII value: found in the file's bytes only where it was written. */
+  const marker = (label: string) => `${label}${randomBytes(8).toString("hex")}`;
+  const bytesOf = (file: string) => (existsSync(file) ? readFileSync(file) : Buffer.alloc(0));
+
+  it("the engine honours PRAGMA secure_delete (ON returns 1), and a deletion leaves it off again", async () => {
+    // The pragma answers with its new value; an engine that ignored it would answer 0.
+    expect(await db.$queryRaw`PRAGMA secure_delete=ON`).toEqual([{ secure_delete: BigInt(1) }]);
+    expect(await db.$queryRaw`PRAGMA secure_delete=OFF`).toEqual([{ secure_delete: BigInt(0) }]);
+    const me = await makeUser(db, "me");
+    await deleteUserAccount(db, me.id);
+    // The pinned client's one connection, which the deletion's transaction used.
+    expect(await db.$queryRaw`PRAGMA secure_delete`).toEqual([{ secure_delete: BigInt(0) }]);
+  });
+
+  it("overwrites every row it deletes in the file, long comments' overflow pages included, and keeps another member's", async () => {
+    // A database of its own: the shared one holds other tests' free space.
+    const own = await createTestDb();
+    try {
+      const fresh = own.db;
+      const file = own.fileUrl.slice("file:".length);
+      await seedTestStyles(fresh);
+      const username = marker("member");
+      const commentEnd = marker("comment");
+      const headedTitle = marker("solo");
+      const myCritique = marker("mycritique");
+      const critiqueOfMine = marker("critiqueofmine");
+      const archiveTitle = marker("archive");
+      const othersComment = marker("otherscomment");
+
+      const me = await makeUser(fresh, username);
+      const other = await makeUser(fresh, marker("othermember"));
+      // Step 2: a room I head alone.
+      await makeRoom(fresh, me.id, { title: headedTitle, entries: 1 });
+      // Steps 4 and 7: a room someone else heads where I judged, with five comments of 1,000
+      // characters ending in a marker: about 15 KB in one row, so mostly in overflow pages,
+      // which `secure_delete=FAST` doesn't wipe.
+      const room = await makeRoom(fresh, other.id, { status: "JUDGING", judges: [me.id], entries: 1 });
+      const entry = await fresh.entry.findFirstOrThrow({ where: { roomId: room.id }, select: { id: true } });
+      const sheet = await makeSheet(fresh, entry.id, me.id, { submitted: true });
+      const long = "가".repeat(1000 - commentEnd.length) + commentEnd;
+      await fresh.scoresheet.update({
+        where: { id: sheet.id },
+        data: { aromaComment: long, appearanceComment: long, flavorComment: long, mouthfeelComment: long, overallComment: long },
+      });
+      const othersSheet = await makeSheet(fresh, entry.id, other.id, { submitted: true, comment: othersComment });
+      await makeCritique(fresh, othersSheet.id, me.id, { generalNote: myCritique });
+      await makeCritique(fresh, sheet.id, other.id, { generalNote: critiqueOfMine });
+      // Step 7's cascade: an imported archive.
+      const { storeHistoryImport } = await import("./import");
+      const { historyExportSchema } = await import("./export-format");
+      const { fileSession, historyFile } = await import("@/test/history-file");
+      const archive = historyExportSchema.parse(historyFile([fileSession("r1", { title: archiveTitle })]));
+      await fresh.$transaction((tx) => storeHistoryImport(tx, me.id, archive));
+
+      const deleted = [username, commentEnd, headedTitle, myCritique, critiqueOfMine, archiveTitle];
+      const found = (bytes: Buffer) => deleted.filter((value) => bytes.includes(value));
+      // Positive control: every value is in the file's bytes before the deletion.
+      expect(found(bytesOf(file))).toEqual(deleted);
+
+      await deleteUserAccount(fresh, me.id);
+
+      expect(await fresh.user.findUnique({ where: { id: me.id } })).toBeNull();
+      expect(found(bytesOf(file))).toEqual([]);
+      // Nothing is left beside it either (the rollback journal is deleted at commit).
+      for (const suffix of ["-journal", "-wal"]) expect(found(bytesOf(`${file}${suffix}`))).toEqual([]);
+      // Another member's sheet stays, readable.
+      expect(bytesOf(file).includes(othersComment)).toBe(true);
+      expect(await fresh.scoresheet.count({ where: { aromaComment: othersComment } })).toBe(1);
+    } finally {
+      await own.cleanup();
+    }
   });
 });
