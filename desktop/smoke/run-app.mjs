@@ -104,9 +104,11 @@ if (lang !== "" && !/^[a-z]{2,3}(-[A-Z]{2})?$/.test(lang)) throw new Error("--la
 const appArgs = lang === "" ? [] : [`--lang=${lang}`];
 
 let failures = 0;
+/** An invite link's code, out of a line for the public Actions log (the in-app smoke already leaves it out of its report). */
+const withoutCodes = (line) => line.replace(/\/join\/[^/?#"\s\\]+/g, "/join/<code>");
 const check = (name, ok, detail) => {
   if (!ok) failures++;
-  process.stdout.write(`${ok ? "PASS" : "FAIL"} ${name}${detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}\n`);
+  process.stdout.write(withoutCodes(`${ok ? "PASS" : "FAIL"} ${name}${detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`) + "\n");
 };
 const summary = () => {
   process.stdout.write(failures ? `in-app smoke FAILED (${failures})\n` : "in-app smoke passed\n");
