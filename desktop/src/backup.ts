@@ -34,10 +34,27 @@ export function backupFileName(now: Date): string {
   return `beer-mock-judge-backup-${date}-${time}.db`;
 }
 
-/** Shown once the copy is written: the file holds every member's data. */
-export const BACKUP_DONE_DETAIL =
-  "백업 파일에는 모든 회원의 계정(비밀번호 해시 포함)과 심사 기록이 들어 있습니다. 다른 사람에게 주지 말고 안전한 곳에 보관하세요. " +
-  "이 파일은 맥주 모의 심사가 관리하거나 삭제하지 않으며, 필요 없어지면 직접 삭제해야 합니다.";
+const BACKUP_CONTENTS = "백업 파일에는 모든 회원의 계정(비밀번호 해시 포함)과 심사 기록이 들어 있습니다.";
+const BACKUP_KEEPING = "다른 사람에게 주지 말고 안전한 곳에 보관하세요. 이 파일은 맥주 모의 심사가 관리하거나 삭제하지 않으며, 필요 없어지면 직접 삭제해야 합니다.";
+
+/**
+ * Shown once the copy is written: the file holds every member's data. When
+ * the folder looks synced (`cloudSyncService`, backup-target.ts), the
+ * service's name: the text then starts by saying the copy leaves this
+ * computer, and how to take it back. A folder synced with no sign in its path
+ * (iCloud's Desktop & Documents) isn't seen, so the text without a service
+ * never says the copy stays here; it says a synced folder takes it along.
+ */
+export function backupDoneDetail(service: string | null): string {
+  if (service === null) {
+    return `${BACKUP_CONTENTS} ${BACKUP_KEEPING} 저장한 폴더가 iCloud나 OneDrive 같은 클라우드와 동기화된다면 이 파일도 그 클라우드에 올라갑니다.`;
+  }
+  return [
+    `저장한 폴더가 ${service} 동기화 폴더로 보입니다. ${BACKUP_CONTENTS} 이 파일도 이 컴퓨터를 떠나 ${service}에 올라갑니다.`,
+    `원하지 않으면 바로 동기화되지 않는 폴더(예: 다운로드 폴더)로 옮기세요. 이미 올라간 사본은 ${service}의 휴지통이나 버전 기록에 남을 수 있습니다.`,
+    BACKUP_KEEPING,
+  ].join("\n\n");
+}
 
 /** Asked before the backup stops the server: the window reloads, and nothing autosaves. */
 export const BACKUP_STOP_MESSAGE = "백업하는 동안 서버를 잠시 멈춥니다.";
@@ -53,7 +70,10 @@ export const BACKUP_EXISTS = "같은 이름의 파일이 이미 있습니다. �
  *   engine) has no SECURE_DELETE, and nothing vacuums the live database;
  * - into a file this call creates with O_EXCL, mode 0600 (owner only, outside
  *   Windows), before SQLite writes into it. An existing file, the live
- *   database itself included, fails with EEXIST and is never written;
+ *   database itself included, fails with EEXIST and is never written. So does
+ *   a symlink at `target`, dangling or not: its target is never written
+ *   (gotchas/tooling.md). A symlinked folder above `target` is followed, so
+ *   the caller checks the real folder first (`backupTargetRefusal`);
  * - from a read-only connection, so the database isn't touched.
  * On any failure the file it created is removed and the error is thrown.
  * `node:sqlite` is loaded here, not at start-up, so a build without it fails

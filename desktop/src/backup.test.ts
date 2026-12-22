@@ -1,6 +1,6 @@
 // writeBackup on real files. CI also runs this file under Electron's Node
 // (desktop.yml, electron-node), where the app's main process loads node:sqlite.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -59,6 +59,34 @@ describe("writeBackup", () => {
     const before = readFileSync(database);
     await expect(writeBackup(database, database)).rejects.toMatchObject({ code: "EEXIST" });
     expect(readFileSync(database).equals(before)).toBe(true);
+  });
+
+  // O_CREAT|O_EXCL ("wx") refuses a link at the final part of the path, whether or not its
+  // target exists, and never writes the target (gotchas/tooling.md). A link above it is followed,
+  // which is why the menu checks the real folder first (backupTargetRefusal).
+  it.skipIf(process.platform === "win32")("refuses a symlink at the target, dangling or not, and never writes the link's target", async () => {
+    const victim = path.join(dir, "victim.txt");
+    writeFileSync(victim, "someone's file");
+    const link = path.join(out, "backup.db");
+    symlinkSync(victim, link);
+    await expect(writeBackup(database, link)).rejects.toMatchObject({ code: "EEXIST" });
+    expect(readFileSync(victim, "utf8")).toBe("someone's file");
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+
+    const nowhere = path.join(dir, "not-yet.db");
+    const dangling = path.join(out, "dangling.db");
+    symlinkSync(nowhere, dangling);
+    await expect(writeBackup(database, dangling)).rejects.toMatchObject({ code: "EEXIST" });
+    expect(existsSync(nowhere)).toBe(false);
+    expect(lstatSync(dangling).isSymbolicLink()).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("follows a symlinked folder above the target", async () => {
+    const elsewhere = path.join(dir, "elsewhere");
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, path.join(out, "folder-link"));
+    await writeBackup(database, path.join(out, "folder-link", "backup.db"));
+    expect(readdirSync(elsewhere)).toEqual(["backup.db"]);
   });
 
   it("removes the file it made when the copy fails", async () => {

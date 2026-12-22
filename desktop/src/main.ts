@@ -11,6 +11,7 @@
 //   navigation.ts  the navigation and permission policy (§7)
 //   pages.ts       the window's settings and the status page
 //   menu.ts        the menu (§8); backup.ts "백업 만들기…"; log.ts the log
+//   backup-target.ts where a backup may go (#111), folder-check.ts the check
 //   smoke.ts       the CI smoke run, only with BEER_MOCK_JUDGE_SMOKE_DIR set
 import { execFile, fork } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -18,9 +19,11 @@ import * as fs from "node:fs";
 import Module from "node:module";
 import path from "node:path";
 import { app, BrowserWindow, dialog, Menu, type MessageBoxOptions, session, shell, type WebContents } from "electron";
-import { BACKUP_DONE_DETAIL, BACKUP_EXISTS, BACKUP_STOP_DETAIL, BACKUP_STOP_MESSAGE, backupFileName, backupRefusal, journalFiles, writeBackup } from "./backup";
+import { BACKUP_EXISTS, BACKUP_STOP_DETAIL, BACKUP_STOP_MESSAGE, backupDoneDetail, backupFileName, backupRefusal, journalFiles, writeBackup } from "./backup";
+import { backupTargetRefusal, cloudSyncFor, protectedFolders } from "./backup-target";
 import { KILL_AFTER_MS, PORT_TRIES, SLOW_PROMPT_MS, SLOW_START_HINT_MS } from "./constants";
 import { exitOutcome, NO_REGISTER_HOOKS } from "./exit-dialog";
+import { nodeIdentityFs } from "./folder-check";
 import { createRotatingLog, logLine } from "./log";
 import { APP_NAME, menuTemplate } from "./menu";
 import { navigationDecision, originOf, permissionAllowed } from "./navigation";
@@ -274,9 +277,12 @@ async function backupOnce(): Promise<void> {
   const chosen = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, saveOptions) : await dialog.showSaveDialog(saveOptions);
   if (chosen.canceled || !chosen.filePath) return;
   const target = path.resolve(chosen.filePath);
-  const relative = path.relative(paths.userData, target);
-  if (!relative.startsWith("..") && !path.isAbsolute(relative)) {
-    await messageBox({ type: "warning", title: APP_NAME, message: "백업 파일은 앱 폴더 밖에 저장해 주세요.", buttons: ["확인"] });
+  // Never in the install, resources, server or app data folders, nor below
+  // them: an update or reinstall deletes what is in the first three, and a
+  // copy in the last sits beside the data it should outlive (#111).
+  const refusal = targetRefusal(target);
+  if (refusal) {
+    await messageBox({ type: "warning", title: APP_NAME, message: refusal.message, detail: refusal.detail, buttons: ["확인"] });
     return;
   }
   // Before stopping; writeBackup's O_EXCL refuses it again in any case.
@@ -287,17 +293,26 @@ async function backupOnce(): Promise<void> {
   await stopServer("백업하는 중입니다…");
   let message: string;
   let detail = "";
+  let type: "info" | "warning" = "info";
   const leftovers = journalFiles(paths.database).filter((file) => existsSync(file));
   const afterStop = backupRefusal({ sharing: false, leftovers });
+  // Checked again after the stop: a folder can be replaced while the dialog and the stop wait.
+  const lateRefusal = afterStop ? null : targetRefusal(target);
   if (afterStop) {
     message = afterStop;
+  } else if (lateRefusal) {
+    message = lateRefusal.message;
+    detail = lateRefusal.detail;
+    type = "warning";
   } else if (!existsSync(paths.database)) {
     message = "아직 데이터베이스가 없습니다.";
   } else {
     try {
       await writeBackup(paths.database, target);
+      const cloud = cloudSyncFor(target, nodeIdentityFs);
       message = "백업 파일을 저장했습니다.";
-      detail = BACKUP_DONE_DETAIL;
+      detail = backupDoneDetail(cloud);
+      if (cloud !== null) type = "warning";
       event("백업 파일을 저장했습니다.");
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
@@ -307,7 +322,20 @@ async function backupOnce(): Promise<void> {
     }
   }
   if (quitState === "running") startServer();
-  await messageBox({ type: "info", title: APP_NAME, message, detail, buttons: ["확인"] });
+  await messageBox({ type, title: APP_NAME, message, detail, buttons: ["확인"] });
+}
+
+/** Why `target` can't take the backup (backup-target.ts), or null. */
+function targetRefusal(target: string): ReturnType<typeof backupTargetRefusal> {
+  const folders = protectedFolders({
+    platform: process.platform,
+    execPath: process.execPath,
+    resourcesPath: process.resourcesPath,
+    serverDir,
+    userData: paths.userData,
+    database: paths.database,
+  });
+  return backupTargetRefusal(target, folders, nodeIdentityFs);
 }
 
 async function about(): Promise<void> {
