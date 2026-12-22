@@ -22,6 +22,8 @@ export type ExitContext = {
   logPath: string;
   /** The last lines of the entry's redacted stderr: its own Korean message. */
   stderrTail: string;
+  /** What the log writes its lines through (`homeRedactor`); the dialog shows `stderrTail` through it too. */
+  redact: (text: string) => string;
   /** The ports this start has tried, in order, the last one included, and how many it may try. */
   triedPorts: readonly number[];
   portTries: number;
@@ -50,18 +52,26 @@ export const NO_REGISTER_HOOKS = `이 앱의 Node.js에 module.registerHooks가 
  * (exits 20, 21 and 25, a crash, and the start failure): the log holds the
  * server's output and the shell's events with the home folder replaced by
  * `~` (`homeRedactor`), but a server message can still quote what a member
- * typed, so whoever sends it checks it first.
+ * typed, so whoever sends it checks it first. A dialog that also shows the
+ * server's message (`stderrTail`, through the same redaction) says
+ * `LOG_AND_MESSAGE_MAY_HOLD_MEMBER_DATA` in its place.
  */
 export const LOG_MAY_HOLD_MEMBER_DATA = "로그 파일에 회원 정보가 들어 있을 수 있습니다. 다른 사람에게 보내기 전에 파일을 열어 확인하고, 회원 정보는 가린 뒤 보내 주세요.";
+
+/** `LOG_MAY_HOLD_MEMBER_DATA` in a dialog that shows the server's message below it, which can quote member data too. */
+export const LOG_AND_MESSAGE_MAY_HOLD_MEMBER_DATA = "로그 파일과 아래 서버 메시지에 회원 정보가 들어 있을 수 있습니다. 다른 사람에게 보내기 전에 확인하고, 회원 정보는 가린 뒤 보내 주세요.";
 
 /** The main process's message when starting failed before any server (`main()` threw). */
 export function startFailureMessage(logPath: string): string {
   return ["맥주 모의 심사를 시작하지 못했습니다.", "", "같은 일이 되풀이되면 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.", LOG_MAY_HOLD_MEMBER_DATA, "", `로그 파일: ${logPath}`].join("\n");
 }
 
+/** A dialog's lines, then the server's message (home folder as `~`, as in the log) and the log file. */
 function detail(ctx: ExitContext, ...lines: string[]): string {
-  const tail = ctx.stderrTail.trim();
-  return [...lines, ...(tail ? ["", "서버 메시지:", tail] : []), "", `로그 파일: ${ctx.logPath}`].join("\n");
+  const tail = ctx.redact(ctx.stderrTail).trim();
+  if (!tail) return [...lines, "", `로그 파일: ${ctx.logPath}`].join("\n");
+  const own = lines.map((line) => (line === LOG_MAY_HOLD_MEMBER_DATA ? LOG_AND_MESSAGE_MAY_HOLD_MEMBER_DATA : line));
+  return [...own, "", "서버 메시지:", tail, "", `로그 파일: ${ctx.logPath}`].join("\n");
 }
 
 /**
@@ -103,7 +113,9 @@ function detail(ctx: ExitContext, ...lines: string[]): string {
  *   them (`backupTargetRefusal`, #111). Both say, as 24 does, that the data
  *   folder stays (`DATA_FOLDER_STAYS`).
  * Each dialog that asks for the log (20, 21, 25 and a crash) says right
- * after it that the log may hold member data (`LOG_MAY_HOLD_MEMBER_DATA`).
+ * after it that the log may hold member data (`LOG_MAY_HOLD_MEMBER_DATA`),
+ * and the server's message too when it shows one
+ * (`LOG_AND_MESSAGE_MAY_HOLD_MEMBER_DATA`).
  */
 export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
   if (exit.spawnError !== undefined) {

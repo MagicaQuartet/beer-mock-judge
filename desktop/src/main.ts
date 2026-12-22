@@ -100,7 +100,9 @@ function homeFolder(): string {
   }
 }
 
-const log = createRotatingLog(paths.log, fs, LOG_MAX_BYTES, LOG_FILES, homeRedactor(homeFolder(), process.platform));
+/** The home folder as `~`, in the log and in the server message a dialog shows. */
+const redactHome = homeRedactor(homeFolder(), process.platform);
+const log = createRotatingLog(paths.log, fs, LOG_MAX_BYTES, LOG_FILES, redactHome);
 function event(text: string): void {
   log.write(logLine(new Date(), text));
 }
@@ -213,7 +215,13 @@ const supervisor = new ServerSupervisor(
       rememberPage();
       allowedOrigin = null;
       if (quitState !== "running") return;
-      const outcome = exitOutcome(exit, { logPath: paths.log, stderrTail: context.stderrTail, triedPorts: context.triedPorts, portTries: PORT_TRIES });
+      const outcome = exitOutcome(exit, {
+        logPath: paths.log,
+        stderrTail: context.stderrTail,
+        redact: redactHome,
+        triedPorts: context.triedPorts,
+        portTries: PORT_TRIES,
+      });
       if (outcome.kind === "next-port") return;
       event(`서버 실패: ${outcome.message}`);
       smoke?.serverFailed(outcome.message);

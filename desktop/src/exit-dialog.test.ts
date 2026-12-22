@@ -1,10 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { EXIT_CODES } from "@/lib/standalone/entry";
 import { PORT_TRIES } from "./constants";
-import { DATA_FOLDER_STAYS, exitOutcome, LOG_MAY_HOLD_MEMBER_DATA, NO_REGISTER_HOOKS, startFailureMessage, type UnaskedExit } from "./exit-dialog";
+import {
+  DATA_FOLDER_STAYS,
+  exitOutcome,
+  LOG_AND_MESSAGE_MAY_HOLD_MEMBER_DATA,
+  LOG_MAY_HOLD_MEMBER_DATA,
+  NO_REGISTER_HOOKS,
+  startFailureMessage,
+  type UnaskedExit,
+} from "./exit-dialog";
+import { homeRedactor } from "./log";
 
 const LOG = "/Users/me/Library/Application Support/BeerMockJudge/logs/main.log";
-const ctx = { logPath: LOG, stderrTail: "", triedPorts: [20000], portTries: PORT_TRIES };
+const ctx = { logPath: LOG, stderrTail: "", redact: homeRedactor("/Users/me", "darwin"), triedPorts: [20000], portTries: PORT_TRIES };
 const exit = (code: number | null, extra: Partial<UnaskedExit> = {}): UnaskedExit => ({ code, signal: null, killedByUs: false, beforeReady: true, ...extra });
 const dialog = (o: ReturnType<typeof exitOutcome>) => {
   if (o.kind !== "dialog") throw new Error("expected a dialog");
@@ -33,6 +42,17 @@ describe("exitOutcome", () => {
   it("shows the entry's own message", () => {
     const d = dialog(exitOutcome(exit(21), { ...ctx, stderrTail: "업데이트 전 백업: /x/beer-mock-judge.db.backup-1.db" }));
     expect(d.detail).toContain("업데이트 전 백업: /x/beer-mock-judge.db.backup-1.db");
+  });
+
+  // A dialog can be copied or photographed and sent on, like the log.
+  it("shows the entry's message with the home folder as ~, as the log writes it", () => {
+    const tail = "업데이트 전 백업: /Users/me/Library/Application Support/BeerMockJudge/data/beer-mock-judge.db.backup-1.db\n폴더 /Users/me은(는) 다른 사용자도 쓸 수 있습니다.";
+    for (const code of [1, 20, 21, 22, 24, 25]) {
+      const d = dialog(exitOutcome(exit(code), { ...ctx, stderrTail: tail }));
+      expect(d.detail, String(code)).toContain(
+        "\n서버 메시지:\n업데이트 전 백업: ~/Library/Application Support/BeerMockJudge/data/beer-mock-judge.db.backup-1.db\n폴더 ~은(는) 다른 사용자도 쓸 수 있습니다.\n\n로그 파일: ",
+      );
+    }
   });
 
   it("20: a setup problem, asks for the log, no restart", () => {
@@ -174,6 +194,20 @@ describe("exitOutcome", () => {
     ].map((e) => dialog(exitOutcome(e, { ...ctx, triedPorts: Array.from({ length: PORT_TRIES }, (_, i) => 20000 + i) })).detail);
     for (const detail of all) expect(detail.includes(LOG_MAY_HOLD_MEMBER_DATA), detail).toBe(asks(detail));
     expect(all.filter(asks)).toHaveLength(7);
+    // With the server's message shown below, the line covers that message too, in the same place.
+    expect(LOG_AND_MESSAGE_MAY_HOLD_MEMBER_DATA).toBe("로그 파일과 아래 서버 메시지에 회원 정보가 들어 있을 수 있습니다. 다른 사람에게 보내기 전에 확인하고, 회원 정보는 가린 뒤 보내 주세요.");
+    const withTail = [
+      ...[1, 20, 21, 22, 24, 25, 0, 9, null].map((code) => exit(code)),
+      exit(23),
+      exit(null, { spawnError: "ENOENT" }),
+      exit(0, { protocolError: "ready line" }),
+    ].map((e) => dialog(exitOutcome(e, { ...ctx, stderrTail: "서버의 메시지", triedPorts: Array.from({ length: PORT_TRIES }, (_, i) => 20000 + i) })).detail);
+    for (const [i, detail] of withTail.entries()) {
+      expect(detail.includes(LOG_AND_MESSAGE_MAY_HOLD_MEMBER_DATA), detail).toBe(asks(detail));
+      expect(detail, detail).not.toContain(LOG_MAY_HOLD_MEMBER_DATA);
+      expect(detail.replace(`\n\n서버 메시지:\n서버의 메시지`, "").replace(LOG_AND_MESSAGE_MAY_HOLD_MEMBER_DATA, LOG_MAY_HOLD_MEMBER_DATA), detail).toBe(all[i]);
+    }
+    expect(withTail.filter(asks)).toHaveLength(7);
     expect(startFailureMessage(LOG)).toBe(
       [
         "맥주 모의 심사를 시작하지 못했습니다.",
