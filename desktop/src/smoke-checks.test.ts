@@ -1,8 +1,20 @@
 // What the CI smoke and its drivers judge (#123): the driver's plan, a dialog's server message, a
-// DACL, and the smoke's failure ledger.
-import { describe, expect, it } from "vitest";
+// DACL, the smoke's failure ledger, the folders a driver may remove and the copies it makes.
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { exitOutcome, type UnaskedExit } from "./exit-dialog";
-import { daclProblems, dialogServerMessage, type ExpectedFailure, FailureLedger, parseSmokePlan, SMOKE_PLAN_FILE } from "./smoke-checks";
+import {
+  copyFolderProblems,
+  daclProblems,
+  dialogServerMessage,
+  type ExpectedFailure,
+  FailureLedger,
+  parseSmokePlan,
+  removalProblem,
+  SMOKE_PLAN_FILE,
+} from "./smoke-checks";
 
 describe("parseSmokePlan", () => {
   it("reads exactly one planted exit code, and no plan without the file", () => {
@@ -230,5 +242,60 @@ describe("FailureLedger (the smoke's expected failures)", () => {
       throw new Error("no log");
     });
     expect([press, released, throwing.failure]).toEqual([0, true, "exit 22: no log"]);
+  });
+});
+
+describe("removalProblem (what a smoke driver may rmSync)", () => {
+  const W = path.win32;
+  const roots = ["D:\\a\\_temp", "C:\\Users\\runneradmin\\AppData\\Local\\Temp"];
+  const homes = ["C:\\Users\\runneradmin"];
+
+  it("passes a folder inside RUNNER_TEMP or the temporary folder, in any letter case (Windows)", () => {
+    expect(removalProblem("D:\\a\\_temp\\Users\\맥주 사용자\\AppData\\Local\\Programs\\beer-mock-judge-desktop", roots, homes, W)).toBeNull();
+    expect(removalProblem("d:/A/_TEMP/spellcheck control", roots, homes, W)).toBeNull();
+    expect(removalProblem("C:\\Users\\runneradmin\\AppData\\Local\\Temp\\x", roots, homes, W)).toBeNull();
+    expect(removalProblem("/tmp/smoke/x", ["/tmp/smoke"], ["/Users/runner"], path.posix)).toBeNull();
+  });
+
+  it("refuses a root itself, anything outside the roots, the home folder or a folder holding it, and a relative path", () => {
+    expect(removalProblem("D:\\a\\_temp", roots, homes, W)).toMatch(/temporary folder's root/);
+    expect(removalProblem("D:\\a", roots, homes, W)).toMatch(/temporary folder's root/);
+    expect(removalProblem("D:\\a\\_temp\\..\\beer-mock-judge", roots, homes, W)).toMatch(/is not inside/);
+    expect(removalProblem("D:\\a\\_temp2\\x", roots, homes, W)).toMatch(/is not inside/);
+    expect(removalProblem("C:\\Users\\RUNNERADMIN", roots, homes, W)).toMatch(/home folder/);
+    expect(removalProblem("C:\\Users", roots, homes, W)).toMatch(/home folder/);
+    expect(removalProblem("spellcheck control", roots, homes, W)).toMatch(/not absolute/);
+    expect(removalProblem("/Users/runner", ["/Users/runner/work/_temp"], ["/Users/runner"], path.posix)).toMatch(/home folder/);
+    expect(removalProblem("/tmp/x", [], [], path.posix)).toMatch(/is not inside a temporary folder/);
+  });
+});
+
+describe("copyFolderProblems (a driver's copy of the app or the bundle)", () => {
+  const made: string[] = [];
+  afterEach(() => {
+    for (const folder of made.splice(0)) rmSync(folder, { recursive: true, force: true });
+  });
+  const scratch = () => {
+    const folder = mkdtempSync(path.join(os.tmpdir(), "smoke-copy-"));
+    made.push(folder);
+    return folder;
+  };
+
+  it("copies the folder into a Hangul path with a space, and reports nothing missing", () => {
+    const from = path.join(scratch(), "win-unpacked");
+    mkdirSync(path.join(from, "resources", "server", ".next", "static"), { recursive: true });
+    writeFileSync(path.join(from, "BeerMockJudge.exe"), "exe");
+    writeFileSync(path.join(from, "resources", "server", ".next", "static", "a.js"), "js");
+    const to = path.join(scratch(), "맥주 사용자", "beer-mock-judge-desktop");
+    expect(copyFolderProblems(from, to, ["BeerMockJudge.exe", path.join("resources", "server", ".next", "static")])).toEqual([]);
+    expect(readFileSync(path.join(to, "resources", "server", ".next", "static", "a.js"), "utf8")).toBe("js");
+  });
+
+  it("names what the copy lacks, and a copy that failed, never throwing", () => {
+    const from = scratch();
+    writeFileSync(path.join(from, "a.txt"), "a");
+    const to = path.join(scratch(), "copy");
+    expect(copyFolderProblems(from, to, ["BeerMockJudge.exe"])).toEqual(["BeerMockJudge.exe is missing from the copy"]);
+    expect(copyFolderProblems(path.join(from, "missing"), path.join(scratch(), "x"), [])[0]).toMatch(/^the copy failed: /);
   });
 });

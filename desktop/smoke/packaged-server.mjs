@@ -25,7 +25,7 @@
 import { fork, spawnSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import * as fs from "node:fs";
-import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { createRequire } from "node:module";
@@ -267,11 +267,14 @@ function largestFiles(dir, count, min) {
  * WOF-compressed files in public/ and .next/static/ (the folders the entry checks for keys and
  * links before Next serves them), confirmed as reparse points first (the control), and a start
  * from it must be ready, not exit 24, and serve those files unchanged. The packaged bundle itself
- * stays as built.
+ * stays as built. The copy goes through Node's JS walk (`copyFolderProblems`): the data root's
+ * Hangul defeats Node 22.24.0's native folder copy on Windows (gotchas/tooling.md).
  */
 async function wofCheck() {
   const copy = path.join(root, "wof-server");
-  cpSync(serverDir, copy, { recursive: true });
+  const copyProblems = lib.copyFolderProblems(serverDir, copy, ["server-entry.js", "server.js", path.join(".next", "static")]);
+  check("WOF: the bundle was copied whole into the Hangul data root, server-entry.js, server.js and .next/static included", copyProblems.length === 0, copyProblems);
+  if (copyProblems.length > 0) return;
   const publicFile = path.join(copy, "public", "wof-check.txt");
   mkdirSync(path.dirname(publicFile), { recursive: true });
   const publicText = "WOF-compressed by desktop/smoke/packaged-server.mjs (#123)\n".repeat(2048);

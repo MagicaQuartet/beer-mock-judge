@@ -12,9 +12,17 @@
 // session.defaultSession at `ready` as main.ts does, and records the session's
 // spellcheck events for up to 30 s. It fails unless the download began: if it
 // can't show one on the runner, the in-app check shows nothing either.
+//
+// It empties --dir first, so it takes only a folder inside RUNNER_TEMP or the
+// OS's temporary folder (`scratchRemovalProblem`, from build/smoke-lib.js,
+// which the workflow builds before this step), and one that is empty or holds
+// this control's own main file.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
+
+const lib = createRequire(import.meta.url)("../build/smoke-lib.js");
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(name);
@@ -30,6 +38,12 @@ const dir = arg("--dir");
 const lang = arg("--lang", "ko");
 if (!path.isAbsolute(dir)) throw new Error("--dir must be absolute");
 if (!/^[a-z]{2,3}(-[A-Z]{2})?$/.test(lang)) throw new Error("--lang must be a locale such as ko or en-US");
+const MAIN_FILE = "spellcheck-control-main.cjs";
+const removal = lib.scratchRemovalProblem(dir);
+if (removal !== null) throw new Error(`--dir would be emptied, and may not be: ${removal}`);
+if (existsSync(dir) && readdirSync(dir).length > 0 && !existsSync(path.join(dir, MAIN_FILE))) {
+  throw new Error(`--dir ${dir} holds files and no ${MAIN_FILE}: not this control's folder, so it is left as it is`);
+}
 
 const MAIN = `
 const { app, session } = require("electron");
@@ -74,7 +88,7 @@ app.whenReady().then(() => {
 
 rmSync(dir, { recursive: true, force: true });
 mkdirSync(dir, { recursive: true });
-const main = path.join(dir, "spellcheck-control-main.cjs");
+const main = path.join(dir, MAIN_FILE);
 writeFileSync(main, MAIN);
 
 const env = { ...process.env, SPELLCHECK_CONTROL_DIR: dir, ELECTRON_ENABLE_LOGGING: "1" };

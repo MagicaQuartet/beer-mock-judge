@@ -1,8 +1,12 @@
 // What the CI smoke (smoke.ts, inside the app) and its drivers
 // (desktop/smoke/*.mjs, through build/smoke-lib.js) judge, and the smoke's own
-// fail-closed bookkeeping (`FailureLedger`), kept free of Electron so it is
-// unit-tested (#123).
+// fail-closed bookkeeping (`FailureLedger`), the folders a driver may remove
+// and the copies it makes, kept free of Electron so it is unit-tested (#123).
+import { cpSync, existsSync, readdirSync, realpathSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { UnaskedExit } from "./exit-dialog";
+import { insideByText } from "./folder-check";
 
 /**
  * The file a driver writes in the smoke folder to name the server failure it
@@ -200,4 +204,75 @@ export class FailureLedger {
     this.fail(`${named.what} never came`);
     return named.what;
   }
+}
+
+/**
+ * Why a smoke driver must not remove `folder` (a recursive rmSync of a folder
+ * named on its command line), or null when it may: it must be absolute, lie
+ * inside one of `roots` (the runner's RUNNER_TEMP, the OS's temporary
+ * folder) without being one, and neither be one of `homes` nor hold one. As
+ * text, normalized, lower-cased and NFC (`insideByText`), so on Windows another
+ * letter case still matches and `..` can't climb out.
+ */
+export function removalProblem(folder: string, roots: readonly string[], homes: readonly string[], p: path.PlatformPath = path): string | null {
+  if (!p.isAbsolute(folder)) return `${folder} is not absolute`;
+  const resolved = p.resolve(folder);
+  const usable = roots.filter((root) => root !== "" && p.isAbsolute(root));
+  const home = homes.find((h) => h !== "" && insideByText(h, resolved, p));
+  if (home !== undefined) return `${resolved} is the home folder (${home}) or holds it`;
+  const root = usable.find((r) => insideByText(r, resolved, p));
+  if (root !== undefined) return `${resolved} is a temporary folder's root (${root}) or holds it`;
+  if (!usable.some((r) => insideByText(resolved, r, p))) return `${resolved} is not inside ${usable.join(" or ") || "a temporary folder"}`;
+  return null;
+}
+
+/** The real path of `p`, or null when it can't be read (a folder not made yet). */
+function realOrNull(p: string): string | null {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `removalProblem` for this process: inside RUNNER_TEMP or `os.tmpdir()`,
+ * never `os.homedir()`, each as given and as its real path (macOS's /var is
+ * /private/var; Windows' TEMP may be a short name), and for `folder` as given
+ * and, when it exists, as its real path.
+ */
+export function scratchRemovalProblem(folder: string, env: Readonly<Record<string, string | undefined>> = process.env): string | null {
+  const both = (p: string) => [p, realOrNull(p)].filter((x): x is string => x !== null);
+  const roots = [env.RUNNER_TEMP ?? "", os.tmpdir()].filter((r) => r !== "").flatMap(both);
+  const homes = both(os.homedir());
+  const real = path.isAbsolute(folder) ? realOrNull(folder) : null;
+  return removalProblem(folder, roots, homes) ?? (real === null ? null : removalProblem(real, roots, homes));
+}
+
+/**
+ * Copies the folder `from` to `to` for a smoke driver, and what the copy
+ * lacks: the copy's error, each of `needed` (relative to `from`), and any
+ * entry of `from`, by count. Empty when it is all there. Through Node's JS
+ * walk (a `filter`), never its native copy: Node 22.24.0's `cpSync` of a
+ * folder without a filter builds the destination from UTF-8 bytes and, on
+ * Windows, writes a non-ASCII one to a mis-encoded sibling with no error
+ * (gotchas/tooling.md).
+ */
+export function copyFolderProblems(from: string, to: string, needed: readonly string[]): string[] {
+  try {
+    cpSync(from, to, { recursive: true, filter: () => true });
+  } catch (error) {
+    return [`the copy failed: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const problems = needed.filter((entry) => !existsSync(path.join(to, entry))).map((entry) => `${entry} is missing from the copy`);
+  const count = (folder: string) => {
+    try {
+      return readdirSync(folder, { recursive: true }).length;
+    } catch {
+      return -1;
+    }
+  };
+  const [source, copied] = [count(from), count(to)];
+  if (source < 0 || copied !== source) problems.push(`the copy has ${copied < 0 ? "no" : copied} of ${source} entries`);
+  return problems;
 }

@@ -285,8 +285,9 @@ jobs:
           fi
 
       # Without it, the in-app smoke's "no spellcheck download" shows nothing (#123).
+      # After the build: it loads desktop/build/smoke-lib.js (its folder check).
       - name: Spellcheck control under npm Electron (Windows)
-        if: runner.os == 'Windows' && !cancelled() && steps.install.outcome == 'success'
+        if: runner.os == 'Windows' && !cancelled() && steps.build.outcome == 'success'
         run: node desktop/smoke/spellcheck-control.mjs --electron "$ELECTRON" --dir "$RUNNER_TEMP/spellcheck control" --lang ko
 
       - name: Install, shortcuts and uninstall (Windows)

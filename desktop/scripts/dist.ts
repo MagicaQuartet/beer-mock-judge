@@ -147,7 +147,10 @@ export function afterPack(context: PackContext, target: DistTarget, bundle = ser
   const resources = context.packager.getResourcesDir(context.appOutDir);
   const server = path.join(resources, "server");
   rmSync(server, { recursive: true, force: true });
-  cpSync(bundle, server, { recursive: true, verbatimSymlinks: true });
+  // `filter` makes Node walk the folder in JS: Node 22.24.0's native folder copy writes a
+  // non-ASCII destination (a checkout under a Hangul folder) to a mis-encoded sibling on Windows
+  // (gotchas/tooling.md). compareTrees below would refuse that copy either way.
+  cpSync(bundle, server, { recursive: true, verbatimSymlinks: true, filter: () => true });
   const problems = compareTrees(treeDigest(bundle), treeDigest(server));
   if (problems.length) throw new Error(`Resources/server differs from dist/server:\n  ${problems.slice(0, 20).join("\n  ")}`);
 
