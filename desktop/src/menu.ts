@@ -9,7 +9,7 @@ export type MenuHandlers = {
   openDataFolder(): void;
   backup(): void;
   openLogFolder(): void;
-  /** Loads the current server's page again (`pageToShow`), never `webContents.reload()`. */
+  /** Loads the current server's page again (`WindowPages.reload`), asking first over a live one, never `webContents.reload()`. */
   reload(): void;
   quit(): void;
 };

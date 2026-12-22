@@ -3,29 +3,34 @@
 // an absolute folder (smoke-dir.ts refuses the real app folder and anything
 // inside it before anything is written): the app then keeps all its files in
 // `<dir>/BeerMockJudge` instead of the user's folder, opens no external URL
-// (it records them), answers its own dialogs with "종료", and, once the
+// (it records them), answers its own dialogs with "종료" ("취소" for
+// 다시 불러오기's question), except the one after the server this smoke kills
+// itself, which it answers "다시 시작" (`failureAnswer`), and, once the
 // server is ready, runs the checks below in its real window and writes
 // `<dir>/smoke-report.json` before quitting the normal way.
 //
 // It gives nothing a local program couldn't already do: the RunAsNode fuse is
 // on (D2), so this binary runs any script as Node anyway.
 import { execFile, fork } from "node:child_process";
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { BrowserWindow, session } from "electron";
+import { BrowserWindow, Menu, type MenuItem, session } from "electron";
 import { BACKUP_WORK_PREFIX, writeBackup } from "./backup";
 import type { BackupTargets, InstallLayout } from "./backup-target";
 import type { AppPaths } from "./paths";
 import type { Ready } from "./ready";
+import { type CrashAction, RENDERER_CRASH_RELOADS, RENDERER_GONE_MESSAGE } from "./recovery";
 import { buildServerEnv, MACOS_CHILD_VARIABLES, serverExecArgv, serverForkOptions, WINDOWS_SPAWN_VARIABLES } from "./server-env";
 
 export type SmokeHooks = {
   externalOpened(url: string): void;
   /** The window's renderer died, and what main.ts did about it (recovery.ts). */
-  rendererGone(reason: string, action: string): void;
+  rendererGone(reason: string, action: CrashAction): void;
   serverReady(ready: Ready): void;
   serverFailed(message: string): void;
+  /** The answer to the dialog after a server failure (`buttons`): "다시 시작" once after the smoke's own kill, else the last ("종료"). */
+  failureAnswer(buttons: string[]): number;
   serverStopped(exit: { code: number | null; signal: string | null; killedByUs: boolean }): void;
   finish(): void;
 };
@@ -52,6 +57,28 @@ out.writeOutside = attempt(path.join(process.argv[3], "smoke-probe-outside.txt")
 process.send(out, () => process.disconnect());
 `;
 
+/** The extended attribute `tmutil addexclusion` (without -p) sets on the folder itself (macOS, run). */
+const TM_EXCLUDE_ATTRIBUTE = "com.apple.metadata:com_apple_backup_excludeItem";
+
+/** The menu item labelled `label` in `items` or their submenus. */
+function menuItem(items: MenuItem[], label: string): MenuItem | undefined {
+  for (const item of items) {
+    if (item.label === label) return item;
+    const inner = item.submenu ? menuItem(item.submenu.items, label) : undefined;
+    if (inner) return inner;
+  }
+  return undefined;
+}
+
+/** The names in `folder`, or the error's code. */
+function namesIn(folder: string): string[] | string {
+  try {
+    return readdirSync(folder);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? String(error);
+  }
+}
+
 const SMOKE_USER = "smoketest";
 const SMOKE_PASSWORD = "smoke-pass-81-check";
 
@@ -76,12 +103,16 @@ export function startSmoke(options: {
   const { dir, window, paths, serverDir } = options;
   const checks: Check[] = [];
   const external: string[] = [];
-  const rendererEvents: Array<{ reason: string; action: string }> = [];
+  const rendererEvents: Array<{ reason: string; action: CrashAction }> = [];
   const readies: Ready[] = [];
   const serverPids: Array<number | undefined> = [];
   let waiters: Array<(ready: Ready) => void> = [];
   let stopExit: unknown = null;
   let failure: string | null = null;
+  /** Set just before the smoke kills the server itself: its failure is expected, and its dialog answered "다시 시작". */
+  let killExpected = false;
+  /** That failure's message, and the origin the window could show at that moment. */
+  let killFailure: { message: string; allowedOrigin: string | null } | null = null;
   let written = false;
 
   const check = (name: string, ok: boolean, detail?: unknown) => checks.push({ name, ok, ...(detail === undefined ? {} : { detail }) });
@@ -129,6 +160,28 @@ export function startSmoke(options: {
   };
   const tmutilExcluded = (folder: string) =>
     new Promise<string>((resolve) => execFile("/usr/bin/tmutil", ["isexcluded", folder], (error, stdout) => resolve(error ? `error: ${error.message}` : stdout.trim())));
+  /** Whether `folder` itself carries the exclusion (`tmutil isexcluded` also says [Excluded] below an excluded folder). */
+  const ownExclusion = (folder: string) =>
+    new Promise<boolean>((resolve) => execFile("/usr/bin/xattr", ["-p", TM_EXCLUDE_ATTRIBUTE, folder], (error) => resolve(error === null)));
+  /** The status page's text, decoded from the data: URL the window holds (pages.ts `statusPage`). */
+  const statusText = () => {
+    const url = window.webContents.getURL();
+    try {
+      return url.startsWith("data:") ? decodeURIComponent(url) : "";
+    } catch {
+      return "";
+    }
+  };
+  /** Whether the window is back on `url`, with a live renderer, within 30 s. */
+  const backOn = (url: string) =>
+    until(async () => !window.webContents.isCrashed() && !window.webContents.isLoading() && (await js<string>("location.href")) === url, 30_000);
+  /** Crashes the window's renderer and waits for main.ts to handle it; returns what it did. */
+  const crash = async (): Promise<CrashAction | undefined> => {
+    const seen = rendererEvents.length;
+    window.webContents.forcefullyCrashRenderer();
+    await until(() => rendererEvents.length > seen, 15_000);
+    return rendererEvents.length > seen ? rendererEvents[seen].action : undefined;
+  };
 
   const probe = (port: number) =>
     new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -185,6 +238,14 @@ export function startSmoke(options: {
     const cookies = await session.defaultSession.cookies.get({ url: first.local, name: "session" });
     check("signed up (left /signup)", urlPath() !== "/signup", urlPath());
     check("session cookie is Secure and HttpOnly on http://127.0.0.1", cookies.length === 1 && cookies[0].secure === true && cookies[0].httpOnly === true, cookies.map((c) => ({ secure: c.secure, httpOnly: c.httpOnly, domain: c.domain })));
+    // The folder the app excludes from Time Machine (paths.ts `network`) must be where Chromium writes
+    // the cookie: the app makes Network/ itself, so a check of the folder alone can't show that.
+    await session.defaultSession.cookies.flushStore();
+    check(
+      "Chromium writes the session cookie to Network/Cookies, and no Cookies file to userData itself",
+      existsSync(path.join(paths.network, "Cookies")) && !existsSync(path.join(paths.userData, "Cookies")),
+      { network: namesIn(paths.network), userData: namesIn(paths.userData) },
+    );
 
     // 4. A restart moves `local` to a new port; the login survives (cookies are per host).
     const next = nextReady();
@@ -207,7 +268,7 @@ export function startSmoke(options: {
 
     // 5. Navigation and new windows.
     const before = window.webContents.getURL();
-    // Another port of this computer (the old server's, the LAN port over https on loopback, another
+    // Another loopback address (the old server's port, the LAN port over https on loopback, another
     // spelling of loopback): neither loaded nor sent to the system browser, since a page's address
     // can carry an invite code to whatever listens there.
     const loopbackLinks = [`${first.local}/join/SMOKECODE`, `https://127.0.0.1:${second.port}/join/SMOKECODE`, `http://localhost.:${new URL(second.local).port}/`];
@@ -245,7 +306,52 @@ export function startSmoke(options: {
       rendererEvents,
     });
 
-    // 5c. Files: SQLite's temporary folder, Time Machine, the log's home folder.
+    // 5c. Crashes in a row: the app gives up and says so; the app menu's 다시 불러오기 brings the page
+    //     back without asking (a status page holds nothing to lose), and crashes are handled again.
+    for (let i = 0; i < RENDERER_CRASH_RELOADS + 2 && rendererEvents.at(-1)?.action === "reload"; i++) {
+      await backOn(before);
+      await crash();
+    }
+    const gaveUp = rendererEvents.at(-1)?.action === "give-up";
+    const goneShown = await until(() => !window.webContents.isLoading() && statusText().includes(RENDERER_GONE_MESSAGE), 15_000);
+    check("after repeated renderer crashes the window says it gave up (RENDERER_GONE_MESSAGE)", gaveUp && goneShown, { url: window.webContents.getURL().slice(0, 40), rendererEvents });
+    const reloadItem = menuItem(Menu.getApplicationMenu()?.items ?? [], "다시 불러오기");
+    reloadItem?.click();
+    const backByMenu = await backOn(before);
+    check("the app menu's 다시 불러오기 brings the server's page back after the app gave up", reloadItem !== undefined && backByMenu, {
+      menuItem: reloadItem !== undefined,
+      url: window.webContents.getURL().slice(0, 60),
+    });
+    // The crashes of the last minute still count, so this one gives up again at once; without
+    // 다시 불러오기's resume it would be ignored.
+    const afterMenu = await crash();
+    check("after 다시 불러오기 a renderer crash is handled again, not ignored", afterMenu === "give-up" || afterMenu === "reload", { action: afterMenu, rendererEvents });
+    if (afterMenu === "give-up") {
+      await until(() => !window.webContents.isLoading() && statusText().includes(RENDERER_GONE_MESSAGE), 15_000);
+      menuItem(Menu.getApplicationMenu()?.items ?? [], "다시 불러오기")?.click();
+    }
+    await backOn(before);
+
+    // 5d. The server dies on a page other than the root: the dialog's 다시 시작 (answered once by this
+    //     smoke) starts a new server, which shows that same page, with no Back to the old port.
+    await loaded(`${second.local}/account`);
+    const killedPid = options.pid();
+    const next3 = nextReady();
+    killExpected = true;
+    if (killedPid !== undefined) process.kill(killedPid, "SIGKILL");
+    const third = await Promise.race([next3, delay(90_000).then(() => null)]);
+    const resumed =
+      third !== null && (await until(() => window.webContents.getURL() === `${third.local}/account` && !history.canGoBack(), 20_000));
+    check("after the server died on /account, 다시 시작 shows /account on the new server, with no Back to the old port", resumed, {
+      killedPid,
+      killFailure,
+      third: third?.local ?? null,
+      url: window.webContents.getURL().slice(0, 60),
+      canGoBack: history.canGoBack(),
+    });
+    check("the dead server's origin was dropped when it failed", killFailure !== null && killFailure.allowedOrigin === null, killFailure);
+
+    // 5e. Files: SQLite's temporary folder, Time Machine, the log's home folder.
     if (process.platform !== "win32") {
       const mode = (() => {
         try {
@@ -257,10 +363,15 @@ export function startSmoke(options: {
       check("SQLite's temporary folder (SQLITE_TMPDIR) exists in data/, 0700", mode === 0o700, { folder: paths.sqliteTemp, mode: typeof mode === "number" ? mode.toString(8) : mode });
     }
     if (process.platform === "darwin") {
+      // `tmutil isexcluded` says [Excluded] for anything below an excluded folder, and the runner's
+      // temporary folders may be one: the folder's own attribute is what the app set.
       for (const folder of [paths.tls, paths.network]) {
         const answer = await tmutilExcluded(folder);
-        check(`${path.basename(folder)}/ is excluded from Time Machine`, answer.startsWith("[Excluded]"), answer);
+        const own = await ownExclusion(folder);
+        check(`${path.basename(folder)}/ is excluded from Time Machine by its own attribute`, answer.startsWith("[Excluded]") && own, { tmutil: answer, ownAttribute: own });
       }
+      const control = await ownExclusion(paths.logs);
+      check("logs/ has no exclusion attribute of its own (the control)", !control, { tmutil: await tmutilExcluded(paths.logs), ownAttribute: control });
     }
     const home = os.homedir();
     options.logEvent(`smoke: home ${home} log ${paths.log}`);
@@ -359,7 +470,19 @@ export function startSmoke(options: {
       );
     },
     serverFailed(message) {
+      if (killExpected && killFailure === null) {
+        killFailure = { message, allowedOrigin: options.allowedOrigin() };
+        return;
+      }
       failure = `server failed: ${message}`;
+    },
+    failureAnswer(buttons) {
+      const restart = buttons.indexOf("다시 시작");
+      if (killExpected && restart !== -1) {
+        killExpected = false;
+        return restart;
+      }
+      return buttons.length - 1;
     },
     serverStopped(exit) {
       stopExit = exit;

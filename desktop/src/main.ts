@@ -11,7 +11,8 @@
 //   navigation.ts  the navigation and permission policy (§7)
 //   pages.ts       the window's settings and the status page
 //   menu.ts        the menu (§8); backup.ts "백업 만들기…"; log.ts the log
-//   recovery.ts    what the window loads again after a renderer crash or "다시 불러오기"
+//   recovery.ts    what the window shows (the server's page, the status page), and
+//                  what it loads again after a renderer crash or "다시 불러오기"
 //   backup-target.ts where a backup may go (#111), folder-check.ts the check
 //   smoke-dir.ts   BEER_MOCK_JUDGE_SMOKE_DIR and its refusal of the real folder
 //   smoke.ts       the CI smoke run, only with BEER_MOCK_JUDGE_SMOKE_DIR set
@@ -45,7 +46,7 @@ import { navigationDecision, originOf, permissionAllowed } from "./navigation";
 import { statusPage, windowPreferences } from "./pages";
 import { appPaths, prepareFolders, timeMachineExclusions, userDataFolder } from "./paths";
 import { portCandidates } from "./ports";
-import { pageToShow, RENDERER_GONE_HINT, RENDERER_GONE_MESSAGE, RendererCrashes } from "./recovery";
+import { RELOAD_BUTTONS, RELOAD_CANCEL, RELOAD_DETAIL, RELOAD_MESSAGE, RELOAD_PROCEED, STARTING_MESSAGE, WindowPages } from "./recovery";
 import { buildServerEnv, serverExecArgv, serverForkOptions } from "./server-env";
 import { loadSettings } from "./settings";
 import { startSmoke, type SmokeHooks } from "./smoke";
@@ -108,16 +109,20 @@ function event(text: string): void {
 }
 
 let win: BrowserWindow | null = null;
-/** The only origin the window may show: the current child's `local`, once ready. */
-let allowedOrigin: string | null = null;
-/** The page to show again after a restart (path, query and hash on the local origin). */
-let resumePath = "/";
 let quitState: "running" | "stopping" | "done" = "running";
 let startTimers: NodeJS.Timeout[] = [];
 let smoke: SmokeHooks | null = null;
-/** The status page's text, shown again by a reload or a crash while no server is ready. */
-let statusShown: { message: string; hint: string | null } = { message: "맥주 모의 심사를 준비하는 중입니다…", hint: null };
-const rendererCrashes = new RendererCrashes();
+/** What the window shows, and the only origin it may show (`pages.allowedOrigin`): recovery.ts. */
+const pages = new WindowPages(
+  {
+    url: () => (win && !win.isDestroyed() ? win.webContents.getURL() : null),
+    load: (url) => (win && !win.isDestroyed() ? win.loadURL(url).catch(() => undefined) : Promise.resolve()),
+    clearHistory: () => {
+      if (win && !win.isDestroyed()) win.webContents.navigationHistory.clear();
+    },
+  },
+  statusPage,
+);
 
 /** A message box on the window when there is one. */
 async function messageBox(options: MessageBoxOptions): Promise<number> {
@@ -125,52 +130,39 @@ async function messageBox(options: MessageBoxOptions): Promise<number> {
   return result.response;
 }
 
-function showStatus(message: string, hint: string | null = null): void {
-  statusShown = { message, hint };
-  if (win && !win.isDestroyed()) void win.loadURL(statusPage(message, hint));
-}
+/** One reload question at a time: macOS keeps the menu live while a sheet is open. */
+let reloadAsking = false;
 
 /**
- * Shows the current server's page (`resumePath` on `allowedOrigin`) once it
- * is ready, then clears the window's history, so that no Back reaches an
- * earlier server's port, which another program may hold by then: the session
- * cookie goes to every port of 127.0.0.1, and Electron runs its navigation
- * events only for navigations a page starts, not for `loadURL`, `reload()` or
- * `navigationHistory.goBack()`. Every start goes through here: the first, a
- * restart, a backup's and a crash's "다시 시작".
- * Cleared once the load has ended, loaded or failed: `clear()` drops every
- * entry but the last committed one, and does nothing while one is pending.
+ * "다시 불러오기" (⌘R / Ctrl+R): the current server's page the window was on,
+ * or the status page while none is ready, never `webContents.reload()`
+ * (recovery.ts). Over a server page it asks first, since the load drops a
+ * sheet being written (`reloadAsks`); the smoke answers 취소. Nothing while
+ * quitting.
  */
-function showServerPage(): void {
-  const window = win;
-  const url = pageToShow(allowedOrigin, resumePath);
-  if (!window || window.isDestroyed() || url === null) return;
-  rendererCrashes.resume();
-  const clear = () => {
-    if (!window.isDestroyed()) window.webContents.navigationHistory.clear();
-  };
-  window.loadURL(url).then(clear, clear);
-}
-
-/**
- * "다시 불러오기" and the recovery after a renderer crash: the current
- * server's page the window was on, or the status page while none is ready.
- * Never `webContents.reload()` of the URL the window holds (recovery.ts).
- * Nothing while quitting.
- */
-function reloadWindow(): void {
-  if (!win || win.isDestroyed() || quitState !== "running") return;
-  rememberPage();
-  const url = pageToShow(allowedOrigin, resumePath) ?? statusPage(statusShown.message, statusShown.hint);
-  win.loadURL(url).catch(() => undefined);
-}
-
-function rememberPage(): void {
-  if (!win || win.isDestroyed() || allowedOrigin === null) return;
-  const url = win.webContents.getURL();
-  if (originOf(url) !== allowedOrigin) return;
-  const parsed = new URL(url);
-  resumePath = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+async function reload(): Promise<void> {
+  if (!win || win.isDestroyed() || quitState !== "running" || reloadAsking) return;
+  if (pages.reloadAsks(win.webContents.isCrashed())) {
+    reloadAsking = true;
+    let answer: number;
+    try {
+      answer = smoke
+        ? RELOAD_CANCEL
+        : await messageBox({
+            type: "question",
+            title: APP_NAME,
+            message: RELOAD_MESSAGE,
+            detail: RELOAD_DETAIL,
+            buttons: [...RELOAD_BUTTONS],
+            defaultId: RELOAD_CANCEL,
+            cancelId: RELOAD_CANCEL,
+          });
+    } finally {
+      reloadAsking = false;
+    }
+    if (answer !== RELOAD_PROCEED || quitState !== "running") return;
+  }
+  pages.reload();
 }
 
 function clearStartTimers(): void {
@@ -203,17 +195,16 @@ const supervisor = new ServerSupervisor(
   {
     ready(ready) {
       clearStartTimers();
-      allowedOrigin = ready.local;
       // Origins only: a page path can hold an invite code.
       event(`서버 준비: ${ready.local} (HTTPS PORT ${ready.port}, 인증서 ${ready.regenerated ? "새로 만듦" : "유지"})`);
-      showServerPage();
+      // Every start comes here: the first, a restart, a backup's and a crash's "다시 시작".
+      pages.serverReady(ready.local);
       smoke?.serverReady(ready);
     },
     failed(exit, context) {
       clearStartTimers();
-      // The page to come back to after "다시 시작", read while its origin is still the allowed one.
-      rememberPage();
-      allowedOrigin = null;
+      // First: the page to come back to after "다시 시작" (recovery.ts).
+      pages.serverGone();
       if (quitState !== "running") return;
       const outcome = exitOutcome(exit, {
         logPath: paths.log,
@@ -225,18 +216,18 @@ const supervisor = new ServerSupervisor(
       if (outcome.kind === "next-port") return;
       event(`서버 실패: ${outcome.message}`);
       smoke?.serverFailed(outcome.message);
-      showStatus(outcome.message);
+      pages.showStatus(outcome.message);
       void (async () => {
         const buttons = outcome.restart ? ["다시 시작", "종료"] : ["종료"];
         const response = smoke
-          ? buttons.length - 1
+          ? smoke.failureAnswer(buttons)
           : await messageBox({ type: "error", title: outcome.title, message: outcome.message, detail: outcome.detail, buttons, defaultId: 0, cancelId: buttons.length - 1 });
         if (outcome.restart && response === 0) startServer();
         else app.quit();
       })();
     },
     stopped(exit) {
-      allowedOrigin = null;
+      pages.serverGone();
       event(`서버 종료 확인 (${exit.signal ?? `코드 ${exit.code}`}${exit.killedByUs ? ", 강제 종료" : ""})`);
       smoke?.serverStopped(exit);
     },
@@ -264,11 +255,10 @@ function startServer(): void {
       renameSync(temp, file);
     },
   });
-  allowedOrigin = null;
-  showStatus("맥주 모의 심사를 준비하는 중입니다…");
+  pages.showStatus(STARTING_MESSAGE);
   clearStartTimers();
   startTimers.push(
-    setTimeout(() => showStatus("맥주 모의 심사를 준비하는 중입니다…", "업데이트 후 데이터를 정리하는 중일 수 있습니다. 조금만 기다려 주세요."), SLOW_START_HINT_MS),
+    setTimeout(() => pages.showStatus(STARTING_MESSAGE, "업데이트 후 데이터를 정리하는 중일 수 있습니다. 조금만 기다려 주세요."), SLOW_START_HINT_MS),
     setTimeout(() => void slowStartPrompt(), SLOW_PROMPT_MS),
   );
   supervisor.start(portCandidates(settings.port));
@@ -292,9 +282,8 @@ async function slowStartPrompt(): Promise<void> {
 /** Stops the server and waits for its exit, offering "강제 종료" every 3 minutes, never killing on its own. */
 async function stopServer(reason: string): Promise<void> {
   clearStartTimers();
-  rememberPage();
-  allowedOrigin = null;
-  showStatus(reason);
+  pages.serverGone();
+  pages.showStatus(reason);
   let waiting = true;
   const prompt = async (): Promise<void> => {
     if (!waiting || smoke) return;
@@ -442,20 +431,20 @@ function guardContents(contents: WebContents): void {
   // skips will-navigate once it is prevented: the system browser opens here,
   // for a top-level navigation only (Windows runner, PR #91).
   contents.on("will-frame-navigate", (navigation) => {
-    const decision = navigationDecision(navigation.url, allowedOrigin);
+    const decision = navigationDecision(navigation.url, pages.allowedOrigin);
     if (decision === "allow") return;
     navigation.preventDefault();
     if (decision === "external" && navigation.isMainFrame) openExternal(navigation.url);
   });
   contents.on("will-navigate", (navigation) => {
-    if (navigationDecision(navigation.url, allowedOrigin) !== "allow") navigation.preventDefault();
+    if (navigationDecision(navigation.url, pages.allowedOrigin) !== "allow") navigation.preventDefault();
   });
   contents.on("will-redirect", (navigation) => {
-    if (navigationDecision(navigation.url, allowedOrigin) !== "allow") navigation.preventDefault();
+    if (navigationDecision(navigation.url, pages.allowedOrigin) !== "allow") navigation.preventDefault();
   });
   contents.on("will-attach-webview", (attach) => attach.preventDefault());
   contents.setWindowOpenHandler(({ url }) => {
-    if (navigationDecision(url, allowedOrigin) === "external") openExternal(url);
+    if (navigationDecision(url, pages.allowedOrigin) === "external") openExternal(url);
     return { action: "deny" };
   });
 }
@@ -479,9 +468,8 @@ function createWindow(): BrowserWindow {
     if (quitState !== "running" || win !== window || window.isDestroyed()) return;
     // The reason only: the page's address can hold an invite code.
     event(`창의 화면 프로세스가 종료되었습니다 (${details.reason})`);
-    const action = rendererCrashes.crashed(Date.now());
-    if (action === "reload") reloadWindow();
-    else if (action === "give-up") window.loadURL(statusPage(RENDERER_GONE_MESSAGE, RENDERER_GONE_HINT)).catch(() => undefined);
+    // Outside `smoke?.`, whose short circuit would skip it with no smoke.
+    const action = pages.rendererGone(Date.now());
     smoke?.rendererGone(details.reason, action);
   });
   return window;
@@ -527,9 +515,9 @@ async function main(): Promise<void> {
   // drops the queued loads. A no-op on macOS, which uses the OS checker.
   ses.setSpellCheckerLanguages([]);
   ses.setPermissionRequestHandler((_contents, permission, callback, details) =>
-    callback(permissionAllowed(permission, originOf(details.requestingUrl), allowedOrigin)),
+    callback(permissionAllowed(permission, originOf(details.requestingUrl), pages.allowedOrigin)),
   );
-  ses.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permissionAllowed(permission, originOf(requestingOrigin), allowedOrigin));
+  ses.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permissionAllowed(permission, originOf(requestingOrigin), pages.allowedOrigin));
 
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
@@ -540,10 +528,7 @@ async function main(): Promise<void> {
           openDataFolder: () => void shell.openPath(paths.data),
           backup: () => void backup(),
           openLogFolder: () => void shell.openPath(paths.logs),
-          reload: () => {
-            rendererCrashes.resume();
-            reloadWindow();
-          },
+          reload: () => void reload(),
           quit: () => app.quit(),
         },
         devTools,
@@ -561,7 +546,7 @@ async function main(): Promise<void> {
       backup: { layout: backupLayout, targets: backupCheck },
       restart: () => restartServer("서버를 다시 시작하는 중입니다…"),
       quit: () => app.quit(),
-      allowedOrigin: () => allowedOrigin,
+      allowedOrigin: () => pages.allowedOrigin,
       pid: () => supervisor.pid,
       logEvent: event,
     });

@@ -11,7 +11,22 @@ import { menuTemplate } from "./menu";
 import { statusPage } from "./pages";
 import { appPaths, prepareFolders, timeMachineExclusions, userDataFolder } from "./paths";
 import { isAppPort, portCandidates, randomAppPort } from "./ports";
-import { pageToShow, RENDERER_CRASH_RELOADS, RENDERER_CRASH_WINDOW_MS, RENDERER_GONE_HINT, RENDERER_GONE_MESSAGE, RendererCrashes } from "./recovery";
+import {
+  pageToShow,
+  type PageWindow,
+  RELOAD_BUTTONS,
+  RELOAD_CANCEL,
+  RELOAD_DETAIL,
+  RELOAD_MESSAGE,
+  RELOAD_PROCEED,
+  RENDERER_CRASH_RELOADS,
+  RENDERER_CRASH_WINDOW_MS,
+  RENDERER_GONE_HINT,
+  RENDERER_GONE_MESSAGE,
+  RendererCrashes,
+  STARTING_MESSAGE,
+  WindowPages,
+} from "./recovery";
 import { loadSettings, parseSettings } from "./settings";
 
 describe("ports (D4)", () => {
@@ -342,6 +357,135 @@ describe("renderer crash recovery (#112)", () => {
   it("says so in Korean, and how to get the page back", () => {
     expect(RENDERER_GONE_MESSAGE).toBe("화면이 계속 비정상적으로 종료되어 다시 불러오지 않았습니다.");
     expect(RENDERER_GONE_HINT).toBe("보기 메뉴의 '다시 불러오기'를 누르거나, 앱을 종료한 뒤 다시 실행해 주세요.");
+  });
+});
+
+// main.ts calls one WindowPages method per event; the order inside each is checked here (PR #119 M1).
+describe("WindowPages: what the window shows (#112)", () => {
+  const A = "http://127.0.0.1:53412";
+  const B = "http://127.0.0.1:53413";
+  const status = (message: string, hint: string | null) => `data:status,${message}|${hint ?? ""}`;
+  /** A window whose URL becomes what it loads; each load settles when the test says (`settle`), or at once. */
+  const fakeWindow = (deferred = false) => {
+    const w = { url: null as string | null, loads: [] as string[], cleared: 0, settle: [] as Array<(ok: boolean) => void> };
+    const window: PageWindow = {
+      url: () => w.url,
+      load: (url) => {
+        w.loads.push(url);
+        w.url = url;
+        if (!deferred) return Promise.resolve();
+        return new Promise<void>((resolve, reject) => w.settle.push((ok) => (ok ? resolve() : reject(new Error("ERR_FAILED")))));
+      },
+      clearHistory: () => void w.cleared++,
+    };
+    return { w, pages: new WindowPages(window, status) };
+  };
+  const ticks = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+
+  it("remembers the page while its server is still the allowed origin, then drops the origin; the next server shows that page", () => {
+    const { w, pages } = fakeWindow();
+    expect(pages.allowedOrigin).toBeNull();
+    pages.serverReady(A);
+    expect(pages.allowedOrigin).toBe(A);
+    expect(w.loads).toEqual([`${A}/`]);
+    w.url = `${A}/rooms/1?x=1#y`;
+    pages.serverGone();
+    expect(pages.allowedOrigin).toBeNull();
+    // The failure's status page, then the stop's own serverGone: the remembered page stays.
+    pages.showStatus("서버가 예기치 않게 종료되었습니다.");
+    pages.serverGone();
+    pages.serverReady(B);
+    expect(pages.allowedOrigin).toBe(B);
+    expect(w.loads.at(-1)).toBe(`${B}/rooms/1?x=1#y`);
+    // A page of another origin (the old port, another site) is never the one to come back to.
+    w.url = `${A}/join/ABCD`;
+    pages.serverGone();
+    pages.serverReady(A);
+    expect(w.loads.at(-1)).toBe(`${A}/rooms/1?x=1#y`);
+  });
+
+  it("clears the history once the server page's load has ended, loaded or failed, not before", async () => {
+    for (const ok of [true, false]) {
+      const { w, pages } = fakeWindow(true);
+      pages.serverReady(A);
+      await ticks();
+      expect(w.cleared, String(ok)).toBe(0);
+      w.settle[0](ok);
+      await ticks();
+      expect(w.cleared, String(ok)).toBe(1);
+    }
+  });
+
+  it("loads the page again after a crash, shows RENDERER_GONE_MESSAGE past the bound, then ignores crashes until 다시 불러오기", () => {
+    const { w, pages } = fakeWindow();
+    pages.serverReady(A);
+    w.url = `${A}/history`;
+    expect([0, 1000, 2000].map((t) => pages.rendererGone(t))).toEqual(["reload", "reload", "reload"]);
+    expect(w.loads.slice(-3)).toEqual([`${A}/history`, `${A}/history`, `${A}/history`]);
+    expect(pages.rendererGone(3000)).toBe("give-up");
+    expect(w.loads.at(-1)).toBe(status(RENDERER_GONE_MESSAGE, RENDERER_GONE_HINT));
+    const loads = w.loads.length;
+    expect(pages.rendererGone(4000)).toBe("ignore");
+    expect(w.loads).toHaveLength(loads);
+    // 다시 불러오기: the page again, and crashes are handled again (those within the minute still count).
+    pages.reload();
+    expect(w.loads.at(-1)).toBe(`${A}/history`);
+    expect(pages.rendererGone(5000)).toBe("give-up");
+    expect(w.loads.at(-1)).toBe(status(RENDERER_GONE_MESSAGE, RENDERER_GONE_HINT));
+  });
+
+  it("lets crashes reload again once a server has started", () => {
+    const { w, pages } = fakeWindow();
+    pages.serverReady(A);
+    for (const t of [0, 1000, 2000, 3000]) pages.rendererGone(t);
+    pages.serverGone();
+    pages.serverReady(B);
+    expect(pages.rendererGone(100_000)).toBe("reload");
+    expect(w.loads.at(-1)).toBe(`${B}/`);
+  });
+
+  it("with no server ready, a reload or a crash shows the status page again", () => {
+    const { w, pages } = fakeWindow();
+    pages.reload();
+    expect(w.loads).toEqual([status(STARTING_MESSAGE, null)]);
+    pages.showStatus("백업하는 중입니다…", "힌트");
+    pages.reload();
+    expect(pages.rendererGone(0)).toBe("reload");
+    expect(w.loads.slice(-3)).toEqual(Array(3).fill(status("백업하는 중입니다…", "힌트")));
+    expect(STARTING_MESSAGE).toBe("맥주 모의 심사를 준비하는 중입니다…");
+  });
+
+  // Before #112 ⌘R did nothing; now it loads the page anew, and nothing saves a sheet being written.
+  it("asks before 다시 불러오기 only over a live server page, in the backup's words, cancel by default", () => {
+    const { w, pages } = fakeWindow();
+    expect(pages.reloadAsks(false)).toBe(false);
+    pages.showStatus(STARTING_MESSAGE);
+    expect(pages.reloadAsks(false)).toBe(false);
+    pages.serverReady(A);
+    expect(pages.reloadAsks(false)).toBe(true);
+    w.url = `${A}/rooms/1`;
+    expect(pages.reloadAsks(false)).toBe(true);
+    // After a crash the page is gone already.
+    expect(pages.reloadAsks(true)).toBe(false);
+    // The status page after giving up, or another origin.
+    for (const t of [0, 1, 2, 3]) pages.rendererGone(t);
+    expect(pages.reloadAsks(false)).toBe(false);
+    w.url = `${B}/rooms/1`;
+    expect(pages.reloadAsks(false)).toBe(false);
+    w.url = `${A}/rooms/1`;
+    pages.serverGone();
+    expect(pages.reloadAsks(false)).toBe(false);
+    w.url = null;
+    pages.serverReady(A);
+    w.url = null;
+    expect(pages.reloadAsks(false)).toBe(false);
+
+    expect(RELOAD_MESSAGE).toBe("이 화면을 다시 불러올까요?");
+    expect(RELOAD_DETAIL).toBe("이 창에서 저장하지 않은 입력(작성 중인 심사지 등)은 사라집니다. 먼저 저장한 뒤 다시 불러와 주세요.");
+    expect(RELOAD_DETAIL.startsWith(BACKUP_STOP_DETAIL.slice(0, BACKUP_STOP_DETAIL.indexOf(" 먼저")))).toBe(true);
+    expect([RELOAD_BUTTONS[RELOAD_PROCEED], RELOAD_BUTTONS[RELOAD_CANCEL]]).toEqual(["다시 불러오기", "취소"]);
   });
 });
 
