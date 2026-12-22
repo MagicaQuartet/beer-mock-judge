@@ -9,8 +9,9 @@
 //
 // It gives nothing a local program couldn't already do: the RunAsNode fuse is
 // on (D2), so this binary runs any script as Node anyway.
-import { fork } from "node:child_process";
-import { readdirSync, writeFileSync } from "node:fs";
+import { execFile, fork } from "node:child_process";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { BrowserWindow, session } from "electron";
 import { BACKUP_WORK_PREFIX, writeBackup } from "./backup";
@@ -21,6 +22,8 @@ import { buildServerEnv, MACOS_CHILD_VARIABLES, serverExecArgv, serverForkOption
 
 export type SmokeHooks = {
   externalOpened(url: string): void;
+  /** The window's renderer died, and what main.ts did about it (recovery.ts). */
+  rendererGone(reason: string, action: string): void;
   serverReady(ready: Ready): void;
   serverFailed(message: string): void;
   serverStopped(exit: { code: number | null; signal: string | null; killedByUs: boolean }): void;
@@ -67,10 +70,13 @@ export function startSmoke(options: {
   quit(): void;
   allowedOrigin(): string | null;
   pid(): number | undefined;
+  /** Writes one event to the app's log, as main.ts does (through its home folder redaction). */
+  logEvent(text: string): void;
 }): SmokeHooks {
   const { dir, window, paths, serverDir } = options;
   const checks: Check[] = [];
   const external: string[] = [];
+  const rendererEvents: Array<{ reason: string; action: string }> = [];
   const readies: Ready[] = [];
   const serverPids: Array<number | undefined> = [];
   let waiters: Array<(ready: Ready) => void> = [];
@@ -93,6 +99,7 @@ export function startSmoke(options: {
           readies,
           serverPids,
           external,
+          rendererEvents,
           stopExit,
           layout: options.backup.layout,
           protectedFolders: options.backup.targets.folders,
@@ -112,6 +119,16 @@ export function startSmoke(options: {
   };
   const urlPath = () => new URL(window.webContents.getURL()).pathname;
   const js = <T>(code: string) => window.webContents.executeJavaScript(code) as Promise<T>;
+  /** Polls `test` every 250 ms until it holds or `ms` pass; a page JS call that never answers counts as false after 2 s. */
+  const until = async (test: () => boolean | Promise<boolean>, ms: number): Promise<boolean> => {
+    for (const end = Date.now() + ms; Date.now() < end; await delay(250)) {
+      const ok = await Promise.race([Promise.resolve().then(test).catch(() => false), delay(2000).then(() => false)]);
+      if (ok) return true;
+    }
+    return false;
+  };
+  const tmutilExcluded = (folder: string) =>
+    new Promise<string>((resolve) => execFile("/usr/bin/tmutil", ["isexcluded", folder], (error, stdout) => resolve(error ? `error: ${error.message}` : stdout.trim())));
 
   const probe = (port: number) =>
     new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -176,11 +193,35 @@ export function startSmoke(options: {
     await delay(1500);
     check("restart gave a new local port", second.local !== first.local, { first: first.local, second: second.local });
     check("allowlist moved to the new origin", options.allowedOrigin() === second.local);
+    // Electron's navigation events skip a Back the app starts, and the cookie goes to every port of
+    // 127.0.0.1: the ready handler clears the history once the new server's page has loaded.
+    const history = window.webContents.navigationHistory;
+    const cleared = await until(() => window.webContents.getURL().startsWith(`${second.local}/`) && !history.canGoBack(), 15_000);
+    check("after the restart the window can't go back to the old port (history cleared)", cleared, {
+      url: window.webContents.getURL(),
+      canGoBack: history.canGoBack(),
+      entries: history.length(),
+    });
     await loaded(`${second.local}/history`);
     check("still logged in after the port change", urlPath() === "/history", urlPath());
 
     // 5. Navigation and new windows.
     const before = window.webContents.getURL();
+    // Another port of this computer (the old server's, the LAN port over https on loopback, another
+    // spelling of loopback): neither loaded nor sent to the system browser, since a page's address
+    // can carry an invite code to whatever listens there.
+    const loopbackLinks = [`${first.local}/join/SMOKECODE`, `https://127.0.0.1:${second.port}/join/SMOKECODE`, `http://localhost.:${new URL(second.local).port}/`];
+    for (const href of loopbackLinks) {
+      await js(`(() => { const a = document.createElement("a"); a.href = ${JSON.stringify(href)}; document.body.appendChild(a); a.click(); a.remove(); return true; })()`).catch(() => undefined);
+      await delay(1000);
+    }
+    await js(`window.open(${JSON.stringify(`${first.local}/join/SMOKEOPEN`)}) === null`).catch(() => undefined);
+    await delay(1000);
+    check(
+      "a link or window.open to another port of 127.0.0.1 neither loads nor goes to the system browser",
+      window.webContents.getURL() === before && BrowserWindow.getAllWindows().length === 1 && !external.some((u) => /\/\/(127\.|localhost|\[)/.test(u)),
+      { url: window.webContents.getURL(), external },
+    );
     await js(`location.href = "https://example.com/smoke-navigate"; true`).catch(() => undefined);
     await delay(1500);
     check("external navigation stays out of the window", window.webContents.getURL() === before, window.webContents.getURL());
@@ -192,6 +233,43 @@ export function startSmoke(options: {
     await js(`location.href = "file:///"; true`).catch(() => undefined);
     await delay(1000);
     check("file: navigation is denied, not opened", window.webContents.getURL() === before && !external.some((u) => u.startsWith("file:")));
+
+    // 5b. A renderer crash: main.ts loads the current server's page it was on again (never reload()).
+    window.webContents.forcefullyCrashRenderer();
+    const recovered = await until(
+      async () => !window.webContents.isCrashed() && !window.webContents.isLoading() && (await js<string>("location.href")) === before,
+      30_000,
+    );
+    check("after a renderer crash the window is back on the same page of the current server", recovered && rendererEvents.length === 1 && rendererEvents[0].action === "reload", {
+      url: window.webContents.getURL(),
+      rendererEvents,
+    });
+
+    // 5c. Files: SQLite's temporary folder, Time Machine, the log's home folder.
+    if (process.platform !== "win32") {
+      const mode = (() => {
+        try {
+          return statSync(paths.sqliteTemp).mode & 0o777;
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code ?? String(error);
+        }
+      })();
+      check("SQLite's temporary folder (SQLITE_TMPDIR) exists in data/, 0700", mode === 0o700, { folder: paths.sqliteTemp, mode: typeof mode === "number" ? mode.toString(8) : mode });
+    }
+    if (process.platform === "darwin") {
+      for (const folder of [paths.tls, paths.network]) {
+        const answer = await tmutilExcluded(folder);
+        check(`${path.basename(folder)}/ is excluded from Time Machine`, answer.startsWith("[Excluded]"), answer);
+      }
+    }
+    const home = os.homedir();
+    options.logEvent(`smoke: home ${home} log ${paths.log}`);
+    const logText = readFileSync(paths.log, "utf8");
+    const homeIn = (text: string) => (process.platform === "win32" ? text.toLowerCase().includes(home.toLowerCase()) : text.includes(home));
+    check("the log writes the home folder as ~", logText.includes("smoke: home ~ log ") && !homeIn(logText), {
+      homeInLog: homeIn(logText),
+      logUnderHome: homeIn(paths.log),
+    });
 
     // 6. Where a backup may go: main.ts's own check (backup-target.ts) on the packaged layout,
     //    which the driver also compares with the executable it launched.
@@ -261,6 +339,9 @@ export function startSmoke(options: {
   return {
     externalOpened(url) {
       external.push(url);
+    },
+    rendererGone(reason, action) {
+      rendererEvents.push({ reason, action });
     },
     serverReady(ready) {
       readies.push(ready);

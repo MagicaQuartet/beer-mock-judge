@@ -9,6 +9,8 @@ export type MenuHandlers = {
   openDataFolder(): void;
   backup(): void;
   openLogFolder(): void;
+  /** Loads the current server's page again (`pageToShow`), never `webContents.reload()`. */
+  reload(): void;
   quit(): void;
 };
 
@@ -30,9 +32,12 @@ export function menuTemplate(platform: NodeJS.Platform, handlers: MenuHandlers, 
   };
   // Without the edit roles, ⌘C and ⌘V don't reach the page on macOS.
   const edit: MenuItemConstructorOptions = { label: "편집", role: "editMenu" };
+  // Not the `reload` role: it calls webContents.reload(), which the navigation check never sees.
   const view: MenuItemConstructorOptions = {
     label: "보기",
     submenu: [
+      { label: "다시 불러오기", accelerator: "CmdOrCtrl+R", click: () => handlers.reload() },
+      { type: "separator" },
       { label: "실제 크기", role: "resetZoom" },
       { label: "확대", role: "zoomIn" },
       { label: "축소", role: "zoomOut" },

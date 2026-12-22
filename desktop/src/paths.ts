@@ -1,7 +1,7 @@
 // Where the desktop app keeps its files (§5). Pure, so it can be tested with
 // `path.posix` and `path.win32` on any OS.
 import path from "node:path";
-import { APP_FOLDER, DATABASE_FILE, LOG_FILE, SETTINGS_FILE } from "./constants";
+import { APP_FOLDER, DATABASE_FILE, LOG_FILE, SETTINGS_FILE, SQLITE_TEMP_FOLDER } from "./constants";
 
 export type AppPaths = {
   /** The app's own folder: Chromium's files, `settings.json` and the folders below. */
@@ -9,8 +9,23 @@ export type AppPaths = {
   /** The database and the entry's `.backup-*` copies. "데이터 폴더 열기" opens it. */
   data: string;
   database: string;
-  /** `BJCP_TLS_DIR`: the certificate and its private key. Never backed up. */
+  /**
+   * `SQLITE_TMPDIR`, inside `data/`: where the server's SQLite (macOS, Linux)
+   * puts its temporary files, a VACUUM's copy of the whole database among
+   * them, instead of the shared `/var/tmp`. SQLite skips a folder that is
+   * missing or that it can't write, without a word, so it is made before
+   * every fork (`prepareFolders`). Windows' SQLite ignores the variable and
+   * uses the account's temp folder.
+   */
+  sqliteTemp: string;
+  /** `BJCP_TLS_DIR`: the certificate and its private key. Excluded from Time Machine. */
   tls: string;
+  /**
+   * Chromium's network folder in userData: `Cookies` (the session cookie, in
+   * plain text: cookie encryption is off) among others. Excluded from Time
+   * Machine (`timeMachineExclusions`).
+   */
+  network: string;
   logs: string;
   log: string;
   settings: string;
@@ -56,14 +71,29 @@ export type FolderFs = {
  *   when that folder exists as the process starts: with `tls/` missing, the
  *   entry could make it but write nothing in it (ERR_ACCESS_DENIED, exit 24;
  *   Node 22.24.0, run).
+ * - SQLite uses `SQLITE_TMPDIR` only if it exists and it can write there;
+ *   otherwise it falls back to the shared `/var/tmp` without a word (SQLite
+ *   3.46.0 `unixTempFileDir`), so `sqliteTemp` is made here too.
  * A link in a folder's place is left alone (not chmod-ed through): the entry
  * refuses it. Windows ignores the modes.
  */
 export function prepareFolders(paths: AppPaths, fs: FolderFs, platform: NodeJS.Platform): void {
-  for (const folder of [paths.userData, paths.logs, paths.data, paths.tls]) {
+  for (const folder of [paths.userData, paths.logs, paths.data, paths.sqliteTemp, paths.tls]) {
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
     if (platform !== "win32" && fs.lstatSync(folder).isDirectory()) fs.chmodSync(folder, 0o700);
   }
+}
+
+/**
+ * The folders the app excludes from Time Machine at every launch (macOS):
+ * the certificate's private key, and Chromium's network folder with the
+ * session cookie, which is a login to the server until it expires. The app
+ * makes each before excluding it: `tmutil` can't exclude a folder that
+ * doesn't exist, and on a first launch Chromium may not have made `Network/`
+ * yet.
+ */
+export function timeMachineExclusions(paths: Pick<AppPaths, "tls" | "network">): string[] {
+  return [paths.tls, paths.network];
 }
 
 /** The layout below the app folder (§5). */
@@ -74,7 +104,9 @@ export function appPaths(userData: string, p: path.PlatformPath = path): AppPath
     userData,
     data,
     database: p.join(data, DATABASE_FILE),
+    sqliteTemp: p.join(data, SQLITE_TEMP_FOLDER),
     tls: p.join(userData, "tls"),
+    network: p.join(userData, "Network"),
     logs,
     log: p.join(logs, LOG_FILE),
     settings: p.join(userData, SETTINGS_FILE),

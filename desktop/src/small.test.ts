@@ -6,11 +6,12 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { BACKUP_EXISTS, BACKUP_STOP_DETAIL, BACKUP_STOP_MESSAGE, backupFileName, backupRefusal, journalFiles } from "./backup";
 import { PORT_MAX, PORT_MIN, PORT_TRIES } from "./constants";
-import { createRotatingLog, rotatedName } from "./log";
+import { createRotatingLog, homeRedactor, rotatedName } from "./log";
 import { menuTemplate } from "./menu";
 import { statusPage } from "./pages";
-import { appPaths, userDataFolder } from "./paths";
+import { appPaths, prepareFolders, timeMachineExclusions, userDataFolder } from "./paths";
 import { isAppPort, portCandidates, randomAppPort } from "./ports";
+import { pageToShow, RENDERER_CRASH_RELOADS, RENDERER_CRASH_WINDOW_MS, RENDERER_GONE_HINT, RENDERER_GONE_MESSAGE, RendererCrashes } from "./recovery";
 import { loadSettings, parseSettings } from "./settings";
 
 describe("ports (D4)", () => {
@@ -62,16 +63,67 @@ describe("paths (§5)", () => {
     }
   });
 
-  it("lays out data/, tls/ and logs/ beside settings.json", () => {
+  it("lays out data/ (with SQLite's temporary folder), tls/, Chromium's Network/ and logs/ beside settings.json", () => {
     expect(appPaths("/u/BeerMockJudge", path.posix)).toEqual({
       userData: "/u/BeerMockJudge",
       data: "/u/BeerMockJudge/data",
       database: "/u/BeerMockJudge/data/beer-mock-judge.db",
+      sqliteTemp: "/u/BeerMockJudge/data/sqlite-tmp",
       tls: "/u/BeerMockJudge/tls",
+      network: "/u/BeerMockJudge/Network",
       logs: "/u/BeerMockJudge/logs",
       log: "/u/BeerMockJudge/logs/main.log",
       settings: "/u/BeerMockJudge/settings.json",
     });
+  });
+
+  it("excludes the certificate folder and Chromium's Network/ (the session cookie) from Time Machine", () => {
+    const paths = appPaths("/u/BeerMockJudge", path.posix);
+    expect(timeMachineExclusions(paths)).toEqual(["/u/BeerMockJudge/tls", "/u/BeerMockJudge/Network"]);
+  });
+});
+
+describe("prepareFolders", () => {
+  /** A FolderFs that records what it is asked to do. */
+  const recorder = () => {
+    const calls: string[] = [];
+    const fake = {
+      mkdirSync: (folder: string, options: { recursive: true; mode: number }) => void calls.push(`mkdir ${folder} ${options.mode.toString(8)}`),
+      lstatSync: () => ({ isDirectory: () => true }),
+      chmodSync: (folder: string, mode: number) => void calls.push(`chmod ${folder} ${mode.toString(8)}`),
+    };
+    return { calls, fake };
+  };
+
+  // SQLite skips a SQLITE_TMPDIR that is missing or that it can't write, and falls back to
+  // /var/tmp without a word, so the folder is made, owner-only, before every fork.
+  it("makes userData, logs/, data/, SQLite's temporary folder and tls/, each 0700, on macOS and Linux", () => {
+    const paths = appPaths("/u/BeerMockJudge", path.posix);
+    for (const platform of ["darwin", "linux"] as const) {
+      const { calls, fake } = recorder();
+      prepareFolders(paths, fake, platform);
+      expect(calls).toEqual(
+        [paths.userData, paths.logs, paths.data, paths.sqliteTemp, paths.tls].flatMap((folder) => [`mkdir ${folder} 700`, `chmod ${folder} 700`]),
+      );
+    }
+  });
+
+  it("makes the same folders on Windows, where modes mean nothing", () => {
+    const paths = appPaths("C:\\Users\\김\\AppData\\Local\\BeerMockJudge", path.win32);
+    const { calls, fake } = recorder();
+    prepareFolders(paths, fake, "win32");
+    expect(calls).toEqual([paths.userData, paths.logs, paths.data, paths.sqliteTemp, paths.tls].map((folder) => `mkdir ${folder} 700`));
+  });
+
+  it.skipIf(process.platform === "win32")("leaves SQLite's temporary folder 0700 on disk, even one made wider before", () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "beer-mock-judge-folders-"));
+    const paths = appPaths(path.join(root, "BeerMockJudge"));
+    fs.mkdirSync(paths.sqliteTemp, { recursive: true, mode: 0o777 });
+    fs.chmodSync(paths.sqliteTemp, 0o777);
+    prepareFolders(paths, fs, process.platform);
+    for (const folder of [paths.userData, paths.data, paths.sqliteTemp, paths.tls, paths.logs]) {
+      expect(fs.statSync(folder).mode & 0o777, folder).toBe(0o700);
+    }
   });
 });
 
@@ -95,6 +147,70 @@ describe("the rotating log", () => {
   it("names rotated files main.1.log, main.2.log", () => {
     expect(rotatedName("/l/main.log", 0)).toBe("/l/main.log");
     expect(rotatedName("/l/main.log", 2)).toBe("/l/main.2.log");
+  });
+
+  it("writes every line through the redaction, and rotates by the size written", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "beer-mock-judge-log-"));
+    const file = path.join(dir, "main.log");
+    const home = `/Users/${"a".repeat(60)}`;
+    const log = createRotatingLog(file, fs, 100, 3, homeRedactor(home, "darwin"));
+    // 84 bytes each as given, 18 as written: three fit in 100 bytes only once redacted.
+    for (let i = 0; i < 3; i++) log.write(`${i} ${home}/logs/main.log\n`);
+    expect(readdirSync(dir)).toEqual(["main.log"]);
+    expect(readFileSync(file, "utf8")).toBe("0 ~/logs/main.log\n1 ~/logs/main.log\n2 ~/logs/main.log\n");
+  });
+});
+
+describe("homeRedactor", () => {
+  it("replaces the home folder with ~ on macOS and Linux, everywhere in a line, only where its name ends", () => {
+    for (const platform of ["darwin", "linux"] as const) {
+      const redact = homeRedactor("/Users/ann", platform);
+      expect(redact("open '/Users/ann/Library/Application Support/BeerMockJudge/data/x.db'")).toBe("open '~/Library/Application Support/BeerMockJudge/data/x.db'");
+      expect(redact("/Users/ann/a and /Users/ann/b")).toBe("~/a and ~/b");
+      expect(redact("DATABASE_URL=file:/Users/ann/x.db, HOME=/Users/ann")).toBe("DATABASE_URL=file:~/x.db, HOME=~");
+      expect(redact('{"home":"/Users/ann","log":"/Users/ann/logs"}')).toBe('{"home":"~","log":"~/logs"}');
+      expect(redact("(/Users/ann) [/Users/ann]: /Users/ann; /Users/ann\n")).toBe("(~) [~]: ~; ~\n");
+      expect(redact("//Users//ann/x")).toBe("~/x");
+      // Another folder that starts with the same name, or with the same letters in another case, stays.
+      for (const other of ["/Users/anna/x", "/Users/ann.bak/x", "/Users/ann-2", "/Users/ANN/x", "/users/ann/x", "\\Users\\ann\\x", "/Users/an/x", "Users/annx"]) {
+        expect(redact(other), other).toBe(other);
+      }
+      expect(redact("/Users/anna/x /Users/ann/y")).toBe("/Users/anna/x ~/y");
+    }
+    expect(homeRedactor("/home/ann/", "linux")("/home/ann/x")).toBe("~/x");
+  });
+
+  it("on Windows ignores letter case, takes \\ and / alike, and matches a JSON-escaped path", () => {
+    const redact = homeRedactor("C:\\Users\\Ann", "win32");
+    expect(redact("C:\\Users\\Ann\\AppData\\Local\\BeerMockJudge\\logs\\main.log")).toBe("~\\AppData\\Local\\BeerMockJudge\\logs\\main.log");
+    expect(redact("c:\\users\\ANN\\x")).toBe("~\\x");
+    expect(redact("C:/Users/Ann/x and C:\\Users/ann")).toBe("~/x and ~");
+    expect(redact('{"file":"C:\\\\Users\\\\Ann\\\\AppData\\\\x.db"}')).toBe('{"file":"~\\\\AppData\\\\x.db"}');
+    expect(redact("file:C:\\Users\\Ann\\x.db; C:\\Users\\Ann\\y")).toBe("file:~\\x.db; ~\\y");
+    for (const other of ["C:\\Users\\Anna\\x", "C:\\Users\\Ann.old", "D:\\Users\\Ann\\x", "C:\\Users\\An"]) {
+      expect(redact(other), other).toBe(other);
+    }
+    expect(homeRedactor("C:\\Users\\김\\", "win32")("C:\\Users\\김\\AppData")).toBe("~\\AppData");
+    expect(homeRedactor("\\\\server\\homes\\ann", "win32")("\\\\SERVER\\homes\\ann\\x")).toBe("~\\x");
+  });
+
+  it("changes nothing for an empty, root or relative home folder", () => {
+    const line = "/ C:\\ /Users/ann/x \\\\server\\share\\x ann";
+    for (const [home, platform] of [
+      ["", "darwin"],
+      ["/", "darwin"],
+      ["//", "linux"],
+      ["ann", "linux"],
+      ["", "win32"],
+      ["C:\\", "win32"],
+      ["C:", "win32"],
+      ["c:/", "win32"],
+      ["\\", "win32"],
+      ["\\\\server\\share", "win32"],
+      ["Users\\ann", "win32"],
+    ] as const) {
+      expect(homeRedactor(home, platform)(line), `${platform} ${home}`).toBe(line);
+    }
   });
 });
 
@@ -123,17 +239,69 @@ describe("backup (§5)", () => {
 });
 
 describe("menu (§8)", () => {
-  const handlers = { about: () => {}, openDataFolder: () => {}, backup: () => {}, openLogFolder: () => {}, quit: () => {} };
+  const handlers = { about: () => {}, openDataFolder: () => {}, backup: () => {}, openLogFolder: () => {}, reload: () => {}, quit: () => {} };
   const labels = (items: ReturnType<typeof menuTemplate>): string[] =>
     items.flatMap((item) => [item.label ?? item.role ?? item.type ?? "", ...(Array.isArray(item.submenu) ? labels(item.submenu) : [])]);
+  const flat = (items: ReturnType<typeof menuTemplate>): ReturnType<typeof menuTemplate> =>
+    items.flatMap((item) => [item, ...(Array.isArray(item.submenu) ? flat(item.submenu) : [])]);
 
   it("has 데이터 폴더 열기, backup, 정보 and quit, and the edit roles, on both OSes", () => {
     for (const platform of ["darwin", "win32"] as const) {
       const all = labels(menuTemplate(platform, handlers, false));
-      for (const label of ["데이터 폴더 열기", "백업 만들기…", "로그 폴더 열기", "맥주 모의 심사 정보", "맥주 모의 심사 종료", "편집"]) expect(all, platform).toContain(label);
+      for (const label of ["데이터 폴더 열기", "백업 만들기…", "로그 폴더 열기", "다시 불러오기", "맥주 모의 심사 정보", "맥주 모의 심사 종료", "편집"]) expect(all, platform).toContain(label);
       expect(all).not.toContain("toggleDevTools");
     }
     expect(labels(menuTemplate("darwin", handlers, true))).toContain("toggleDevTools");
+  });
+
+  // The reload roles call webContents.reload(), which Electron's navigation events never see.
+  it("reloads through its own handler with ⌘R / Ctrl+R, never a reload role", () => {
+    for (const platform of ["darwin", "win32"] as const) {
+      let reloaded = 0;
+      const items = flat(menuTemplate(platform, { ...handlers, reload: () => void reloaded++ }, true));
+      const reload = items.find((item) => item.label === "다시 불러오기");
+      expect(reload).toMatchObject({ accelerator: "CmdOrCtrl+R" });
+      expect(reload?.role).toBeUndefined();
+      (reload?.click as () => void)();
+      expect(reloaded).toBe(1);
+      expect(items.filter((item) => item.role === "reload" || item.role === "forceReload")).toEqual([]);
+    }
+  });
+});
+
+describe("renderer crash recovery (#112)", () => {
+  it("shows again the current server's page by its parts, or the status page while none is ready", () => {
+    const local = "http://127.0.0.1:53412";
+    expect(pageToShow(local, "/rooms/1?x=1#y")).toBe(`${local}/rooms/1?x=1#y`);
+    expect(pageToShow(local, "/")).toBe(`${local}/`);
+    expect(pageToShow(null, "/rooms/1")).toBeNull();
+    // A path that would leave the origin falls back to its root.
+    for (const odd of ["", "@evil.example/x", ".evil.example/", "//x"]) expect(new URL(pageToShow(local, odd)!).origin, odd).toBe(local);
+  });
+
+  it("reloads after up to three crashes a minute, then gives up once and ignores the rest until resumed", () => {
+    expect([RENDERER_CRASH_RELOADS, RENDERER_CRASH_WINDOW_MS]).toEqual([3, 60_000]);
+    const crashes = new RendererCrashes();
+    expect([0, 1000, 2000].map((t) => crashes.crashed(t))).toEqual(["reload", "reload", "reload"]);
+    expect(crashes.crashed(3000)).toBe("give-up");
+    expect(crashes.crashed(4000)).toBe("ignore");
+    expect(crashes.crashed(200_000)).toBe("ignore");
+    crashes.resume();
+    expect(crashes.crashed(201_000)).toBe("reload");
+    // Resumed with crashes still inside the minute: the next one gives up again at once.
+    expect([202_000, 203_000].map((t) => crashes.crashed(t))).toEqual(["reload", "give-up"]);
+    crashes.resume();
+    expect(crashes.crashed(203_500)).toBe("give-up");
+  });
+
+  it("forgets crashes older than a minute", () => {
+    const crashes = new RendererCrashes();
+    for (const t of [0, 30_000, 59_999, 60_000, 90_000, 119_999, 120_000]) expect(crashes.crashed(t), String(t)).toBe("reload");
+  });
+
+  it("says so in Korean, and how to get the page back", () => {
+    expect(RENDERER_GONE_MESSAGE).toBe("화면이 계속 비정상적으로 종료되어 다시 불러오지 않았습니다.");
+    expect(RENDERER_GONE_HINT).toBe("보기 메뉴의 '다시 불러오기'를 누르거나, 앱을 종료한 뒤 다시 실행해 주세요.");
   });
 });
 

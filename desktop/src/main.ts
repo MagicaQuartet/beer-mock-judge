@@ -11,6 +11,7 @@
 //   navigation.ts  the navigation and permission policy (§7)
 //   pages.ts       the window's settings and the status page
 //   menu.ts        the menu (§8); backup.ts "백업 만들기…"; log.ts the log
+//   recovery.ts    what the window loads again after a renderer crash or "다시 불러오기"
 //   backup-target.ts where a backup may go (#111), folder-check.ts the check
 //   smoke-dir.ts   BEER_MOCK_JUDGE_SMOKE_DIR and its refusal of the real folder
 //   smoke.ts       the CI smoke run, only with BEER_MOCK_JUDGE_SMOKE_DIR set
@@ -18,6 +19,7 @@ import { execFile, fork } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs";
 import Module from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { app, BrowserWindow, dialog, Menu, type MessageBoxOptions, session, shell, type WebContents } from "electron";
 import {
@@ -35,14 +37,15 @@ import {
 } from "./backup";
 import { backupTargets, cloudSyncFor, runningLayout } from "./backup-target";
 import { KILL_AFTER_MS, PORT_TRIES, SLOW_PROMPT_MS, SLOW_START_HINT_MS } from "./constants";
-import { exitOutcome, NO_REGISTER_HOOKS } from "./exit-dialog";
+import { exitOutcome, NO_REGISTER_HOOKS, startFailureMessage } from "./exit-dialog";
 import { nodeIdentityFs } from "./folder-check";
-import { createRotatingLog, logLine } from "./log";
+import { createRotatingLog, homeRedactor, LOG_FILES, LOG_MAX_BYTES, logLine } from "./log";
 import { APP_NAME, menuTemplate } from "./menu";
 import { navigationDecision, originOf, permissionAllowed } from "./navigation";
 import { statusPage, windowPreferences } from "./pages";
-import { appPaths, prepareFolders, userDataFolder } from "./paths";
+import { appPaths, prepareFolders, timeMachineExclusions, userDataFolder } from "./paths";
 import { portCandidates } from "./ports";
+import { pageToShow, RENDERER_GONE_HINT, RENDERER_GONE_MESSAGE, RendererCrashes } from "./recovery";
 import { buildServerEnv, serverExecArgv, serverForkOptions } from "./server-env";
 import { loadSettings } from "./settings";
 import { startSmoke, type SmokeHooks } from "./smoke";
@@ -88,7 +91,16 @@ const chromiumLicenses =
 const backupLayout = runningLayout(process, serverDir, paths);
 const backupCheck = backupTargets(backupLayout, nodeIdentityFs);
 
-const log = createRotatingLog(paths.log, fs);
+/** The account's home folder, which the log writes as `~` (`homeRedactor`); none if the OS can't say. */
+function homeFolder(): string {
+  try {
+    return os.homedir();
+  } catch {
+    return "";
+  }
+}
+
+const log = createRotatingLog(paths.log, fs, LOG_MAX_BYTES, LOG_FILES, homeRedactor(homeFolder(), process.platform));
 function event(text: string): void {
   log.write(logLine(new Date(), text));
 }
@@ -101,6 +113,9 @@ let resumePath = "/";
 let quitState: "running" | "stopping" | "done" = "running";
 let startTimers: NodeJS.Timeout[] = [];
 let smoke: SmokeHooks | null = null;
+/** The status page's text, shown again by a reload or a crash while no server is ready. */
+let statusShown: { message: string; hint: string | null } = { message: "맥주 모의 심사를 준비하는 중입니다…", hint: null };
+const rendererCrashes = new RendererCrashes();
 
 /** A message box on the window when there is one. */
 async function messageBox(options: MessageBoxOptions): Promise<number> {
@@ -109,7 +124,43 @@ async function messageBox(options: MessageBoxOptions): Promise<number> {
 }
 
 function showStatus(message: string, hint: string | null = null): void {
+  statusShown = { message, hint };
   if (win && !win.isDestroyed()) void win.loadURL(statusPage(message, hint));
+}
+
+/**
+ * Shows the current server's page (`resumePath` on `allowedOrigin`) once it
+ * is ready, then clears the window's history, so that no Back reaches an
+ * earlier server's port, which another program may hold by then: the session
+ * cookie goes to every port of 127.0.0.1, and Electron runs its navigation
+ * events only for navigations a page starts, not for `loadURL`, `reload()` or
+ * `navigationHistory.goBack()`. Every start goes through here: the first, a
+ * restart, a backup's and a crash's "다시 시작".
+ * Cleared once the load has ended, loaded or failed: `clear()` drops every
+ * entry but the last committed one, and does nothing while one is pending.
+ */
+function showServerPage(): void {
+  const window = win;
+  const url = pageToShow(allowedOrigin, resumePath);
+  if (!window || window.isDestroyed() || url === null) return;
+  rendererCrashes.resume();
+  const clear = () => {
+    if (!window.isDestroyed()) window.webContents.navigationHistory.clear();
+  };
+  window.loadURL(url).then(clear, clear);
+}
+
+/**
+ * "다시 불러오기" and the recovery after a renderer crash: the current
+ * server's page the window was on, or the status page while none is ready.
+ * Never `webContents.reload()` of the URL the window holds (recovery.ts).
+ * Nothing while quitting.
+ */
+function reloadWindow(): void {
+  if (!win || win.isDestroyed() || quitState !== "running") return;
+  rememberPage();
+  const url = pageToShow(allowedOrigin, resumePath) ?? statusPage(statusShown.message, statusShown.hint);
+  win.loadURL(url).catch(() => undefined);
 }
 
 function rememberPage(): void {
@@ -153,11 +204,13 @@ const supervisor = new ServerSupervisor(
       allowedOrigin = ready.local;
       // Origins only: a page path can hold an invite code.
       event(`서버 준비: ${ready.local} (HTTPS PORT ${ready.port}, 인증서 ${ready.regenerated ? "새로 만듦" : "유지"})`);
-      if (win && !win.isDestroyed()) void win.loadURL(`${ready.local}${resumePath}`);
+      showServerPage();
       smoke?.serverReady(ready);
     },
     failed(exit, context) {
       clearStartTimers();
+      // The page to come back to after "다시 시작", read while its origin is still the allowed one.
+      rememberPage();
       allowedOrigin = null;
       if (quitState !== "running") return;
       const outcome = exitOutcome(exit, { logPath: paths.log, stderrTail: context.stderrTail, triedPorts: context.triedPorts, portTries: PORT_TRIES });
@@ -412,15 +465,41 @@ function createWindow(): BrowserWindow {
   window.on("closed", () => {
     if (win === window) win = null;
   });
+  // The page's process died (a crash, the OS ending it for memory): load the page again a few
+  // times, then show a message instead (recovery.ts). Nothing while quitting.
+  window.webContents.on("render-process-gone", (_event, details) => {
+    if (quitState !== "running" || win !== window || window.isDestroyed()) return;
+    // The reason only: the page's address can hold an invite code.
+    event(`창의 화면 프로세스가 종료되었습니다 (${details.reason})`);
+    const action = rendererCrashes.crashed(Date.now());
+    if (action === "reload") reloadWindow();
+    else if (action === "give-up") window.loadURL(statusPage(RENDERER_GONE_MESSAGE, RENDERER_GONE_HINT)).catch(() => undefined);
+    smoke?.rendererGone(details.reason, action);
+  });
   return window;
 }
 
-function excludeFromTimeMachine(folder: string): void {
+/**
+ * Excludes `timeMachineExclusions` from Time Machine (macOS), at every launch:
+ * a sticky exclusion is an attribute on the folder, which a folder made again
+ * doesn't have. Each is made first, since `tmutil` can't exclude a folder that
+ * doesn't exist and on a first launch Chromium may not have made `Network/`
+ * yet. No root needed.
+ */
+function excludeFromTimeMachine(folders: string[]): void {
   if (process.platform !== "darwin") return;
-  // A sticky exclusion (an attribute on the folder): no root needed.
-  execFile("/usr/bin/tmutil", ["addexclusion", folder], (error) => {
-    if (error) event(`tls 폴더를 Time Machine 백업에서 제외하지 못했습니다: ${error.message}`);
-  });
+  for (const folder of folders) {
+    const name = path.basename(folder);
+    try {
+      fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    } catch (error) {
+      event(`${name} 폴더를 만들지 못해 Time Machine 백업에서 제외하지 못했습니다 (${(error as NodeJS.ErrnoException).code ?? "오류"}).`);
+      continue;
+    }
+    execFile("/usr/bin/tmutil", ["addexclusion", folder], (error) => {
+      if (error) event(`${name} 폴더를 Time Machine 백업에서 제외하지 못했습니다: ${error.message}`);
+    });
+  }
 }
 
 async function main(): Promise<void> {
@@ -428,7 +507,7 @@ async function main(): Promise<void> {
   prepareFolders(paths, fs, process.platform);
   // A backup cut short leaves a full copy in the app folder (writeBackup).
   removeBackupWork(paths.userData);
-  excludeFromTimeMachine(paths.tls);
+  excludeFromTimeMachine(timeMachineExclusions(paths));
   event(`맥주 모의 심사 ${app.getVersion()} 시작 (Electron ${process.versions.electron}, Node.js ${process.versions.node})`);
 
   const ses = session.defaultSession;
@@ -453,6 +532,10 @@ async function main(): Promise<void> {
           openDataFolder: () => void shell.openPath(paths.data),
           backup: () => void backup(),
           openLogFolder: () => void shell.openPath(paths.logs),
+          reload: () => {
+            rendererCrashes.resume();
+            reloadWindow();
+          },
           quit: () => app.quit(),
         },
         devTools,
@@ -472,6 +555,7 @@ async function main(): Promise<void> {
       quit: () => app.quit(),
       allowedOrigin: () => allowedOrigin,
       pid: () => supervisor.pid,
+      logEvent: event,
     });
   }
   startServer();
@@ -509,7 +593,7 @@ if (smokeRefusal === null) {
   } else {
     main().catch((error: unknown) => {
       event(`시작 실패: ${error instanceof Error ? error.message : String(error)}`);
-      dialog.showErrorBox(APP_NAME, `맥주 모의 심사를 시작하지 못했습니다.\n\n로그 파일: ${paths.log}`);
+      dialog.showErrorBox(APP_NAME, startFailureMessage(paths.log));
       app.exit(1);
     });
   }
