@@ -45,6 +45,20 @@ export const DATA_FOLDER_STAYS = "회원 정보와 심사 기록이 든 데이�
 /** The main process's own refusal, before any window: this Electron's Node lacks `module.registerHooks`, which the entry needs. */
 export const NO_REGISTER_HOOKS = `이 앱의 Node.js에 module.registerHooks가 없어 서버를 실행할 수 없습니다. 앱을 다시 설치해 주세요.\n\n${DATA_FOLDER_STAYS}`;
 
+/**
+ * Said, the same way, in every message that asks the user to send the log
+ * (exits 20, 21 and 25, a crash, and the start failure): the log holds the
+ * server's output and the shell's events with the home folder replaced by
+ * `~` (`homeRedactor`), but a server message can still quote what a member
+ * typed, so whoever sends it checks it first.
+ */
+export const LOG_MAY_HOLD_MEMBER_DATA = "로그 파일에 회원 정보가 들어 있을 수 있습니다. 다른 사람에게 보내기 전에 파일을 열어 확인하고, 회원 정보는 가린 뒤 보내 주세요.";
+
+/** The main process's message when starting failed before any server (`main()` threw). */
+export function startFailureMessage(logPath: string): string {
+  return ["맥주 모의 심사를 시작하지 못했습니다.", "", "같은 일이 되풀이되면 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.", LOG_MAY_HOLD_MEMBER_DATA, "", `로그 파일: ${logPath}`].join("\n");
+}
+
 function detail(ctx: ExitContext, ...lines: string[]): string {
   const tail = ctx.stderrTail.trim();
   return [...lines, ...(tail ? ["", "서버 메시지:", tail] : []), "", `로그 파일: ${ctx.logPath}`].join("\n");
@@ -88,6 +102,8 @@ function detail(ctx: ExitContext, ...lines: string[]): string {
  *   install, resources, server and app data folders and every folder below
  *   them (`backupTargetRefusal`, #111). Both say, as 24 does, that the data
  *   folder stays (`DATA_FOLDER_STAYS`).
+ * Each dialog that asks for the log (20, 21, 25 and a crash) says right
+ * after it that the log may hold member data (`LOG_MAY_HOLD_MEMBER_DATA`).
  */
 export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
   if (exit.spawnError !== undefined) {
@@ -114,7 +130,7 @@ export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
         kind: "dialog",
         title: TITLE,
         message: "설정 문제로 서버를 시작하지 못했습니다. (오류 코드 20)",
-        detail: detail(ctx, "앱의 버그일 수 있습니다. 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요."),
+        detail: detail(ctx, "앱의 버그일 수 있습니다. 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.", LOG_MAY_HOLD_MEMBER_DATA),
         restart: false,
       };
     case 21:
@@ -126,6 +142,7 @@ export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
           ctx,
           "아래 서버 메시지가 원인과, 남아 있다면 업데이트 전 백업 파일의 위치를 알려 줍니다.",
           "메시지가 데이터베이스나 그 폴더가 서버 폴더 또는 인증서 폴더 안에 있다고 하거나, 실제 경로를 확인하지 못했다고 하면(RAM 디스크나 가상 디스크 등) 앱이 데이터를 두는 위치의 문제입니다. 메시지의 DATABASE_URL 안내는 따르지 말고, 데이터 폴더는 그대로 둔 채 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.",
+          LOG_MAY_HOLD_MEMBER_DATA,
         ),
         restart: false,
       };
@@ -175,6 +192,7 @@ export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
           "앱을 먼저 삭제하거나 다시 설치하지 마세요. 그러면 그 파일들도 함께 지워집니다.",
           "메시지가 파일이나 폴더를 확인하지 못했다고 하면, 지우지 말고 읽을 수 있게 권한을 고친 뒤 다시 시작해 주세요.",
           "그 파일이 왜 그곳에 있는지 모르겠다면 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.",
+          LOG_MAY_HOLD_MEMBER_DATA,
         ),
         restart: true,
       };
@@ -189,7 +207,7 @@ export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
         message: exit.beforeReady
           ? `서버가 시작하는 중에 종료되었습니다. (${how})`
           : `서버가 예기치 않게 종료되었습니다. (${how})`,
-        detail: detail(ctx, ...security, "다시 시작하거나 종료할 수 있습니다. 같은 일이 되풀이되면 아래 로그 파일을 함께 알려 주세요."),
+        detail: detail(ctx, ...security, "다시 시작하거나 종료할 수 있습니다. 같은 일이 되풀이되면 아래 로그 파일을 함께 알려 주세요.", LOG_MAY_HOLD_MEMBER_DATA),
         restart: true,
       };
     }

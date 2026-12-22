@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EXIT_CODES } from "@/lib/standalone/entry";
 import { PORT_TRIES } from "./constants";
-import { DATA_FOLDER_STAYS, exitOutcome, NO_REGISTER_HOOKS, type UnaskedExit } from "./exit-dialog";
+import { DATA_FOLDER_STAYS, exitOutcome, LOG_MAY_HOLD_MEMBER_DATA, NO_REGISTER_HOOKS, startFailureMessage, type UnaskedExit } from "./exit-dialog";
 
 const LOG = "/Users/me/Library/Application Support/BeerMockJudge/logs/main.log";
 const ctx = { logPath: LOG, stderrTail: "", triedPorts: [20000], portTries: PORT_TRIES };
@@ -37,7 +37,10 @@ describe("exitOutcome", () => {
 
   it("20: a setup problem, asks for the log, no restart", () => {
     expect(dialog(exitOutcome(exit(20), ctx))).toMatchObject({ message: "설정 문제로 서버를 시작하지 못했습니다. (오류 코드 20)", restart: false });
-    expect(linesOf(20)).toEqual(["앱의 버그일 수 있습니다. 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요."]);
+    expect(linesOf(20)).toEqual([
+      "앱의 버그일 수 있습니다. 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.",
+      "로그 파일에 회원 정보가 들어 있을 수 있습니다. 다른 사람에게 보내기 전에 파일을 열어 확인하고, 회원 정보는 가린 뒤 보내 주세요.",
+    ]);
   });
 
   // The shell picks the database path, so a database the entry finds in the bundle or the
@@ -48,6 +51,7 @@ describe("exitOutcome", () => {
     expect(linesOf(21)).toEqual([
       "아래 서버 메시지가 원인과, 남아 있다면 업데이트 전 백업 파일의 위치를 알려 줍니다.",
       "메시지가 데이터베이스나 그 폴더가 서버 폴더 또는 인증서 폴더 안에 있다고 하거나, 실제 경로를 확인하지 못했다고 하면(RAM 디스크나 가상 디스크 등) 앱이 데이터를 두는 위치의 문제입니다. 메시지의 DATABASE_URL 안내는 따르지 말고, 데이터 폴더는 그대로 둔 채 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.",
+      "로그 파일에 회원 정보가 들어 있을 수 있습니다. 다른 사람에게 보내기 전에 파일을 열어 확인하고, 회원 정보는 가린 뒤 보내 주세요.",
     ]);
   });
 
@@ -96,6 +100,7 @@ describe("exitOutcome", () => {
       "앱을 먼저 삭제하거나 다시 설치하지 마세요. 그러면 그 파일들도 함께 지워집니다.",
       "메시지가 파일이나 폴더를 확인하지 못했다고 하면, 지우지 말고 읽을 수 있게 권한을 고친 뒤 다시 시작해 주세요.",
       "그 파일이 왜 그곳에 있는지 모르겠다면 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.",
+      "로그 파일에 회원 정보가 들어 있을 수 있습니다. 다른 사람에게 보내기 전에 파일을 열어 확인하고, 회원 정보는 가린 뒤 보내 주세요.",
     ]);
     // No line advises a deletion or a reinstall except as a "don't" (every form of 지우다: 지우, 지운, 지워, 지웁).
     for (const line of lines) {
@@ -142,6 +147,43 @@ describe("exitOutcome", () => {
     for (const line of [...spawn, ...protocol, ...linesOf(24)]) {
       if (DELETION.test(line) && line !== lockLine) expect(line, line).toMatch(/앱을 삭제한 뒤|지우지 마세요/);
     }
+  });
+
+  it("a crash asks for the log if it happens again, and says the log may hold member data", () => {
+    for (const e of [exit(1, { beforeReady: false }), exit(null, { signal: "SIGKILL" }), exit(0)]) {
+      const lines = dialog(exitOutcome(e, ctx)).detail.split("\n");
+      expect(lines.slice(-4)).toEqual([
+        "다시 시작하거나 종료할 수 있습니다. 같은 일이 되풀이되면 아래 로그 파일을 함께 알려 주세요.",
+        "로그 파일에 회원 정보가 들어 있을 수 있습니다. 다른 사람에게 보내기 전에 파일을 열어 확인하고, 회원 정보는 가린 뒤 보내 주세요.",
+        "",
+        `로그 파일: ${LOG}`,
+      ]);
+    }
+  });
+
+  // Every message that asks for the log says the same line, written out once here; the ones that
+  // only name the log file don't.
+  it("says the log may hold member data in every message that asks for it, and only there", () => {
+    expect(LOG_MAY_HOLD_MEMBER_DATA).toBe("로그 파일에 회원 정보가 들어 있을 수 있습니다. 다른 사람에게 보내기 전에 파일을 열어 확인하고, 회원 정보는 가린 뒤 보내 주세요.");
+    const asks = (text: string) => /로그 파일을 함께 (보내|알려) 주세요/.test(text);
+    const all = [
+      ...[1, 20, 21, 22, 24, 25, 0, 9, null].map((code) => exit(code)),
+      exit(23),
+      exit(null, { spawnError: "ENOENT" }),
+      exit(0, { protocolError: "ready line" }),
+    ].map((e) => dialog(exitOutcome(e, { ...ctx, triedPorts: Array.from({ length: PORT_TRIES }, (_, i) => 20000 + i) })).detail);
+    for (const detail of all) expect(detail.includes(LOG_MAY_HOLD_MEMBER_DATA), detail).toBe(asks(detail));
+    expect(all.filter(asks)).toHaveLength(7);
+    expect(startFailureMessage(LOG)).toBe(
+      [
+        "맥주 모의 심사를 시작하지 못했습니다.",
+        "",
+        "같은 일이 되풀이되면 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.",
+        "로그 파일에 회원 정보가 들어 있을 수 있습니다. 다른 사람에게 보내기 전에 파일을 열어 확인하고, 회원 정보는 가린 뒤 보내 주세요.",
+        "",
+        `로그 파일: ${LOG}`,
+      ].join("\n"),
+    );
   });
 
   it("shares exit 24's data line with every reinstall message, the main process's own included", () => {
