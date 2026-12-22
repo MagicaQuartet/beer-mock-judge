@@ -42,57 +42,80 @@ export function dialogServerMessage(detail: string): string | null {
   return match ? match[1] : null;
 }
 
-/** SIDs a DACL may grant on the app's TLS folder and key: SYSTEM and the Administrators group, in SDDL's short form and in full. */
-const ALWAYS_ALLOWED = ["SY", "S-1-5-18", "BA", "S-1-5-32-544"];
+/** SYSTEM and the Administrators group: with the account itself, the only SIDs a DACL may grant on the app's TLS folder and key, or own them. */
+const ALWAYS_ALLOWED = ["S-1-5-18", "S-1-5-32-544"];
 /**
  * Creator Owner and Owner Rights, allowed only in an inherit-only ACE (`IO`),
  * which grants nothing on the object itself; a child it is inherited by gets
  * its own creator's SID instead.
  */
-const INHERIT_ONLY_ALLOWED = ["CO", "S-1-3-0", "OW", "S-1-3-4"];
+const INHERIT_ONLY_ALLOWED = ["S-1-3-0", "S-1-3-4"];
 const ALLOW_TYPES = ["A", "OA", "XA", "ZA"];
 const DENY_TYPES = ["D", "OD", "XD"];
 
 /**
+ * The full SIDs Windows itself reads from an object's SDDL
+ * (`RawSecurityDescriptor`): the owner's, and each DACL entry's in order
+ * (null for an entry without one). SDDL writes well-known accounts as aliases,
+ * and some only mean something on that computer: the GitHub runner's account
+ * is the built-in Administrator (RID 500), which SDDL writes as `LA`, owner
+ * `O:LA` included. So the aliases are never matched by name or RID here, only
+ * through what Windows resolved them to.
+ */
+export type ResolvedSids = { owner: string | null; aces: ReadonlyArray<string | null> };
+
+/**
  * What lets anyone but SYSTEM, the Administrators group and `userSid` (the
  * account's own SID, from its token) into the object whose SDDL is `sddl`
- * (`(Get-Acl -LiteralPath …).Sddl`): an allowing ACE for any other SID
- * (Everyone `WD`, Users `BU`, Authenticated Users `AU`, Guests `BG`,
- * Interactive `IU` among them), a null DACL (`NO_ACCESS_CONTROL`), no DACL,
- * or anything it can't read (a conditional ACE, an unknown ACE type). Empty
- * when nothing does. By SID, never by account name, which Windows localizes.
- * Deny ACEs only take access away and pass.
+ * (`(Get-Acl -LiteralPath …).Sddl`), judged on the full SIDs in `resolved`:
+ * an allowing ACE for any other SID (Everyone `WD`, Users `BU`, Authenticated
+ * Users `AU`, Guests `BG`, Interactive `IU` among them), an owner outside
+ * those three (an owner may always read and change the DACL: READ_CONTROL and
+ * WRITE_DAC), a null DACL (`NO_ACCESS_CONTROL`), no DACL, or anything it
+ * can't read (a conditional ACE, an unknown ACE type, an entry Windows gave
+ * no SID for, or entries that don't line up with Windows'). Empty when
+ * nothing does. By SID, never by account name, which Windows localizes. Deny
+ * ACEs only take access away and pass.
  */
-export function daclProblems(sddl: string, userSid: string): string[] {
+export function daclProblems(sddl: string, userSid: string, resolved: ResolvedSids): string[] {
+  const allowed = new Set([...ALWAYS_ALLOWED, userSid.toUpperCase()]);
+  const problems: string[] = [];
+  const owner = resolved.owner?.toUpperCase() ?? null;
+  if (owner === null) problems.push("no owner SID");
+  else if (!allowed.has(owner)) problems.push(`owned by ${owner}, which can always read and change the DACL`);
   const at = sddl.indexOf("D:");
-  if (at === -1) return ["no DACL (D:) in the SDDL"];
+  if (at === -1) return [...problems, "no DACL (D:) in the SDDL"];
   let rest = sddl.slice(at + 2);
   const flags = /^[A-Z_]*/.exec(rest)?.[0] ?? "";
   rest = rest.slice(flags.length);
-  const problems: string[] = [];
   if (flags.includes("NO_ACCESS_CONTROL")) problems.push("a null DACL (NO_ACCESS_CONTROL) lets everyone in");
-  const allowed = new Set([...ALWAYS_ALLOWED, userSid.toUpperCase()]);
+  let index = 0;
   while (rest.startsWith("(")) {
     const end = rest.indexOf(")");
     const ace = end === -1 ? rest.slice(1) : rest.slice(1, end);
     rest = end === -1 ? "" : rest.slice(end + 1);
+    const full = resolved.aces[index++]?.toUpperCase() ?? null;
     const fields = ace.split(";");
     if (end === -1 || fields.length !== 6 || ace.includes("(")) {
       problems.push(`an ACE it can't read: (${ace}`);
       continue;
     }
     const [type, aceFlags, , , , sid] = fields;
+    if (full === null || (sid.toUpperCase().startsWith("S-") && sid.toUpperCase() !== full)) {
+      problems.push(`an ACE whose SID Windows didn't resolve to ${sid}: (${ace}) → ${full ?? "none"}`);
+      continue;
+    }
     if (DENY_TYPES.includes(type)) continue;
     if (!ALLOW_TYPES.includes(type)) {
       problems.push(`an ACE of type ${type}: (${ace})`);
       continue;
     }
-    const who = sid.toUpperCase();
-    if (allowed.has(who)) continue;
+    if (allowed.has(full)) continue;
     const flagPairs: string[] = aceFlags.match(/../g) ?? [];
-    if (INHERIT_ONLY_ALLOWED.includes(who) && flagPairs.includes("IO")) continue;
-    problems.push(`allows ${sid}: (${ace})`);
+    if (INHERIT_ONLY_ALLOWED.includes(full) && flagPairs.includes("IO")) continue;
+    problems.push(`allows ${sid}${sid.toUpperCase() === full ? "" : ` (${full})`}: (${ace})`);
   }
+  if (index !== resolved.aces.length) problems.push(`the SDDL has ${index} ACE(s), Windows read ${resolved.aces.length}`);
   if (rest !== "" && !rest.startsWith("S:")) problems.push(`unread after the DACL: ${rest.slice(0, 80)}`);
   return problems;
 }

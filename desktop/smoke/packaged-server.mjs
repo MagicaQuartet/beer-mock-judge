@@ -176,8 +176,10 @@ async function stopAndWait(run, what) {
 }
 
 /**
- * The SDDL of each of `targets` and the account's SID, from PowerShell's Get-Acl (Windows): by SID,
- * never by account name, which Windows localizes. The paths go in through the environment, one
+ * The SDDL of each of `targets`, the full SIDs Windows reads from it (its owner's, and each DACL
+ * entry's in order: `RawSecurityDescriptor`, which resolves SDDL's aliases such as `LA`, the
+ * runner's own account, on this computer), and the account's SID, from PowerShell (Windows): by
+ * SID, never by account name, which Windows localizes. The paths go in through the environment, one
  * variable each (no JSON: Windows PowerShell's ConvertFrom-Json hands an array on as one object),
  * and only ASCII comes back, so no console code page is involved. A Get-Acl error stops the script.
  */
@@ -185,43 +187,61 @@ function sddlOf(targets) {
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "'USER ' + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-    `for ($i = 0; $i -lt ${targets.length}; $i++) { 'SDDL ' + $i + ' ' + (Get-Acl -LiteralPath ([Environment]::GetEnvironmentVariable('SMOKE_ACL_' + $i))).Sddl }`,
+    `for ($i = 0; $i -lt ${targets.length}; $i++) { ` +
+      "$sddl = (Get-Acl -LiteralPath ([Environment]::GetEnvironmentVariable('SMOKE_ACL_' + $i))).Sddl; " +
+      "'SDDL ' + $i + ' ' + $sddl; " +
+      "$raw = New-Object System.Security.AccessControl.RawSecurityDescriptor -ArgumentList $sddl; " +
+      "'OWNER ' + $i + ' ' + $(if ($null -ne $raw.Owner) { $raw.Owner.Value } else { '-' }); " +
+      "$sids = New-Object System.Collections.Generic.List[string]; " +
+      "if ($null -ne $raw.DiscretionaryAcl) { for ($j = 0; $j -lt $raw.DiscretionaryAcl.Count; $j++) { $ace = $raw.DiscretionaryAcl[$j]; " +
+      "if ($null -ne $ace.SecurityIdentifier) { $sids.Add($ace.SecurityIdentifier.Value) } else { $sids.Add('-') } } }; " +
+      "'ACES ' + $i + ' ' + ($sids -join ',') }",
   ].join("; ");
   const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
     env: { ...process.env, ...Object.fromEntries(targets.map((target, i) => [`SMOKE_ACL_${i}`, target])) },
     encoding: "utf8",
     timeout: 60_000,
   });
-  const lines = (result.stdout ?? "").split(/\r?\n/);
+  const lines = (result.stdout ?? "").split(/\r?\n/).map((line) => line.trimEnd());
+  /** The value of the line `<key> <i> <value>` (empty when the value is), or null without one. */
+  const field = (key, i) => {
+    const line = lines.find((l) => l === `${key} ${i}` || l.startsWith(`${key} ${i} `));
+    return line === undefined ? null : line.slice(`${key} ${i}`.length).trim();
+  };
   const user = lines.find((line) => line.startsWith("USER "))?.slice(5).trim() ?? null;
-  const sddl = targets.map((_, i) => lines.find((line) => line.startsWith(`SDDL ${i} `))?.slice(`SDDL ${i} `.length).trim() ?? null);
-  return { status: result.status, user, sddl, stderr: (result.stderr ?? "").slice(-1000) };
+  const sddl = targets.map((_, i) => field("SDDL", i));
+  const resolved = targets.map((_, i) => {
+    const owner = field("OWNER", i);
+    const aces = field("ACES", i);
+    if (owner === null || aces === null) return null;
+    return { owner: owner === "-" ? null : owner, aces: aces === "" ? [] : aces.split(",").map((sid) => (sid === "-" ? null : sid)) };
+  });
+  return { status: result.status, user, sddl, resolved, stderr: (result.stderr ?? "").slice(-1000) };
 }
 
 /**
  * Windows: only SYSTEM, the Administrators group and the account itself may be in the TLS folder's
- * and the key's ACL, as %LOCALAPPDATA% gives them (no Everyone, Users, Authenticated Users, Guests
- * or Interactive). The control: a folder beside them granted Everyone must be flagged, or the
- * check sees nothing.
+ * and the key's ACL, or own them (an owner can always read and change the DACL), as %LOCALAPPDATA%
+ * gives them (no Everyone, Users, Authenticated Users, Guests or Interactive), judged on the full
+ * SIDs Windows resolves (`daclProblems`). The control: a folder beside them granted Everyone must
+ * be flagged, or the check sees nothing.
  */
 function aclCheck(paths) {
   const control = path.join(root, "acl-control");
   mkdirSync(control, { recursive: true });
   const granted = spawnSync("icacls.exe", [control, "/grant", "*S-1-1-0:(OI)(CI)R"], { encoding: "utf8", timeout: 60_000 });
   const targets = [paths.tls, path.join(paths.tls, "key.pem"), control];
-  const { status, user, sddl, stderr } = sddlOf(targets);
-  const problems = sddl.map((text) => (text === null || user === null ? ["no SDDL read"] : lib.daclProblems(text, user)));
-  check("Windows: tls/ and key.pem under %LOCALAPPDATA% let in only SYSTEM, Administrators and the account (by SID)", status === 0 && problems[0].length === 0 && problems[1].length === 0, {
-    user,
-    tls: sddl[0],
-    key: sddl[1],
-    problems: problems.slice(0, 2),
-    stderr,
-  });
+  const { status, user, sddl, resolved, stderr } = sddlOf(targets);
+  const problems = sddl.map((text, i) => (text === null || user === null || resolved[i] === null ? ["no SDDL or SIDs read"] : lib.daclProblems(text, user, resolved[i])));
+  check(
+    "Windows: tls/ and key.pem under %LOCALAPPDATA% let in only SYSTEM, Administrators and the account, and are owned by one of them (by full SID)",
+    status === 0 && problems[0].length === 0 && problems[1].length === 0,
+    { user, tls: sddl[0], key: sddl[1], resolved: resolved.slice(0, 2), problems: problems.slice(0, 2), stderr },
+  );
   check(
     "Windows ACL control: a folder granted Everyone (icacls) is flagged",
     granted.status === 0 && status === 0 && problems[2].some((problem) => problem.startsWith("allows WD")),
-    { icacls: granted.status, control: sddl[2], problems: problems[2] },
+    { icacls: granted.status, control: sddl[2], resolved: resolved[2], problems: problems[2] },
   );
 }
 

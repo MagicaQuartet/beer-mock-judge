@@ -41,37 +41,110 @@ describe("dialogServerMessage", () => {
 });
 
 describe("daclProblems (Windows ACL by SID)", () => {
-  const USER = "S-1-5-21-1111111111-2222222222-3333333333-500";
-  const inherited = `O:BAG:S-1-5-21-1111111111-2222222222-3333333333-513D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${USER})`;
+  // The win-x64 runner of run 51028377493 (job 157546841304): its account is the built-in
+  // Administrator (RID 500), which SDDL writes as LA, the owner included. Its two real SDDLs, and the
+  // full SIDs RawSecurityDescriptor reads from them there, as packaged-server.mjs prints them.
+  const RUNNER = "S-1-5-21-1326781838-1725453237-3268527573-500";
+  const RUNNER_TLS = "O:LAG:S-1-5-21-1326781838-1725453237-3268527573-513D:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;LA)";
+  const RUNNER_KEY = "O:LAG:S-1-5-21-1326781838-1725453237-3268527573-513D:(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;LA)";
+  const RUNNER_RESOLVED = { owner: RUNNER, aces: ["S-1-5-18", "S-1-5-32-544", RUNNER] };
 
-  it("passes an ACL that only SYSTEM, Administrators and the account itself are in (a per-user profile's)", () => {
-    expect(daclProblems(inherited, USER)).toEqual([]);
-    expect(daclProblems(`O:${USER}G:SYD:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)(A;;FA;;;${USER.toLowerCase()})`, USER)).toEqual([]);
+  /** What Windows resolves each SID in `sddl` to, on a computer whose `LA` is `la` (a stand-in for RawSecurityDescriptor). */
+  const resolvedOn = (sddl: string, la = RUNNER) => {
+    const aliases: Record<string, string> = {
+      SY: "S-1-5-18",
+      BA: "S-1-5-32-544",
+      LA: la,
+      WD: "S-1-1-0",
+      BU: "S-1-5-32-545",
+      AU: "S-1-5-11",
+      BG: "S-1-5-32-546",
+      IU: "S-1-5-4",
+      CO: "S-1-3-0",
+      OW: "S-1-3-4",
+      ED: "S-1-5-9",
+    };
+    const full = (sid: string) => aliases[sid] ?? sid;
+    const owner = /^O:(.+?)(?=G:|D:|S:|$)/.exec(sddl)?.[1];
+    const dacl = sddl.slice(sddl.indexOf("D:") + 2).split("S:")[0];
+    const aces = [...dacl.matchAll(/\(([^()]*)\)/g)].map((m) => full(m[1].split(";")[5] ?? ""));
+    return { owner: owner === undefined ? null : full(owner), aces };
+  };
+
+  it("passes the runner's real ACLs: SYSTEM, Administrators and LA, owner LA, when LA is the account (RID 500)", () => {
+    expect(daclProblems(RUNNER_TLS, RUNNER, RUNNER_RESOLVED)).toEqual([]);
+    expect(daclProblems(RUNNER_KEY, RUNNER, RUNNER_RESOLVED)).toEqual([]);
+  });
+
+  it("flags the same ACLs for any other account: LA is that computer's Administrator, never matched by RID", () => {
+    const other = "S-1-5-21-1326781838-1725453237-3268527573-1001";
+    expect(daclProblems(RUNNER_TLS, other, RUNNER_RESOLVED)).toEqual([
+      `owned by ${RUNNER}, which can always read and change the DACL`,
+      `allows LA (${RUNNER}): (A;OICIID;FA;;;LA)`,
+    ]);
+    // Another computer's Administrator (RID 500 too) is not this account either.
+    const elsewhere = "S-1-5-21-9-9-9-500";
+    expect(daclProblems(RUNNER_KEY, elsewhere, RUNNER_RESOLVED)).toHaveLength(2);
+  });
+
+  it("passes an ACL that only SYSTEM, Administrators and the account itself are in, owned by one of them (a per-user profile's)", () => {
+    const USER = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+    const inherited = `O:BAG:S-1-5-21-1111111111-2222222222-3333333333-513D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${USER})`;
+    expect(daclProblems(inherited, USER, resolvedOn(inherited))).toEqual([]);
+    const own = `O:${USER}G:SYD:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)(A;;FA;;;${USER.toLowerCase()})`;
+    expect(daclProblems(own, USER, resolvedOn(own))).toEqual([]);
     // A file's: no inheritance flags. Deny ACEs pass; an SACL after the DACL is left alone.
-    expect(daclProblems(`O:BAG:SYD:(D;;WD;;;BU)(A;ID;FA;;;SY)(A;ID;FA;;;${USER})S:AI(AU;SA;FA;;;WD)`, USER)).toEqual([]);
+    const file = `O:SYG:SYD:(D;;WD;;;BU)(A;ID;FA;;;SY)(A;ID;FA;;;${USER})S:AI(AU;SA;FA;;;WD)`;
+    expect(daclProblems(file, USER, resolvedOn(file))).toEqual([]);
     // Creator Owner and Owner Rights only in an inherit-only ACE.
-    expect(daclProblems(`D:(A;OICIIO;GA;;;CO)(A;CIOIIO;GA;;;OW)(A;;FA;;;SY)`, USER)).toEqual([]);
+    const creator = `O:SYD:(A;OICIIO;GA;;;CO)(A;CIOIIO;GA;;;OW)(A;;FA;;;SY)`;
+    expect(daclProblems(creator, USER, resolvedOn(creator))).toEqual([]);
   });
 
   it("flags Everyone (the control's grant), Users, Authenticated Users, Guests, Interactive and any other account", () => {
-    for (const sid of ["WD", "S-1-1-0", "BU", "AU", "BG", "IU", "S-1-5-21-1111111111-2222222222-3333333333-1001"]) {
-      const problems = daclProblems(`${inherited}(A;OICI;0x1200a9;;;${sid})`, USER);
-      expect(problems, sid).toEqual([`allows ${sid}: (A;OICI;0x1200a9;;;${sid})`]);
+    for (const sid of ["WD", "S-1-1-0", "BU", "AU", "BG", "IU", "S-1-5-21-1111111111-2222222222-3333333333-1002"]) {
+      const sddl = `${RUNNER_TLS}(A;OICI;0x1200a9;;;${sid})`;
+      const problems = daclProblems(sddl, RUNNER, resolvedOn(sddl));
+      expect(problems, sid).toHaveLength(1);
+      expect(problems[0], sid).toMatch(new RegExp(`^allows ${sid}( \\(S-[0-9-]+\\))?: \\(A;OICI;0x1200a9;;;${sid}\\)$`));
     }
-    expect(daclProblems(`D:(A;OICI;GA;;;CO)`, USER)).toEqual(["allows CO: (A;OICI;GA;;;CO)"]);
-    expect(daclProblems(`D:(OA;;CR;ab721a53-1e2f-11d0-9819-00aa0040529b;;WD)`, USER)).toHaveLength(1);
+    // What the run's control folder read: Everyone granted, by icacls.
+    const control = `O:LAG:S-1-5-21-1326781838-1725453237-3268527573-513D:AI(A;OICI;FR;;;WD)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;LA)`;
+    expect(daclProblems(control, RUNNER, resolvedOn(control))).toEqual(["allows WD (S-1-1-0): (A;OICI;FR;;;WD)"]);
+    expect(daclProblems(`O:SYD:(A;OICI;GA;;;CO)`, RUNNER, resolvedOn(`O:SYD:(A;OICI;GA;;;CO)`))).toEqual(["allows CO (S-1-3-0): (A;OICI;GA;;;CO)"]);
+    const object = `O:SYD:(OA;;CR;ab721a53-1e2f-11d0-9819-00aa0040529b;;WD)`;
+    expect(daclProblems(object, RUNNER, resolvedOn(object))).toHaveLength(1);
   });
 
-  it("fails closed on what it can't read: no DACL, a null DACL, a conditional ACE, an unknown type", () => {
-    expect(daclProblems(`O:BAG:SY`, USER)).toEqual(["no DACL (D:) in the SDDL"]);
-    expect(daclProblems(`O:BAG:SYD:NO_ACCESS_CONTROL`, USER)).toEqual(["a null DACL (NO_ACCESS_CONTROL) lets everyone in"]);
-    expect(daclProblems(`D:(XA;;FX;;;S-1-1-0;(@User.Title=="PM"))`, USER).length).toBeGreaterThan(0);
-    expect(daclProblems(`D:(ZZ;;FA;;;SY)`, USER)).toEqual(["an ACE of type ZZ: (ZZ;;FA;;;SY)"]);
-    expect(daclProblems(`D:(A;;FA;;;SY`, USER)).toEqual(["an ACE it can't read: (A;;FA;;;SY"]);
-    expect(daclProblems(`D:(A;;FA;;SY)`, USER)).toEqual(["an ACE it can't read: (A;;FA;;SY"]);
+  it("flags an owner outside SYSTEM, Administrators and the account, or none", () => {
+    const sddl = `O:BUG:SYD:(A;;FA;;;SY)`;
+    expect(daclProblems(sddl, RUNNER, resolvedOn(sddl))).toEqual(["owned by S-1-5-32-545, which can always read and change the DACL"]);
+    const other = `O:S-1-5-21-1-2-3-1002D:(A;;FA;;;SY)`;
+    expect(daclProblems(other, RUNNER, resolvedOn(other))).toEqual(["owned by S-1-5-21-1-2-3-1002, which can always read and change the DACL"]);
+    expect(daclProblems(`D:(A;;FA;;;SY)`, RUNNER, { owner: null, aces: ["S-1-5-18"] })).toEqual(["no owner SID"]);
+  });
+
+  it("fails closed on what it can't read: no DACL, a null DACL, a conditional ACE, an unknown type, an unresolved or misaligned SID", () => {
+    expect(daclProblems(`O:BAG:SY`, RUNNER, { owner: "S-1-5-32-544", aces: [] })).toEqual(["no DACL (D:) in the SDDL"]);
+    expect(daclProblems(`O:BAG:SYD:NO_ACCESS_CONTROL`, RUNNER, { owner: "S-1-5-32-544", aces: [] })).toEqual(["a null DACL (NO_ACCESS_CONTROL) lets everyone in"]);
+    expect(daclProblems(`O:SYD:(XA;;FX;;;S-1-1-0;(@User.Title=="PM"))`, RUNNER, { owner: "S-1-5-18", aces: ["S-1-1-0"] }).length).toBeGreaterThan(0);
+    expect(daclProblems(`O:SYD:(ZZ;;FA;;;SY)`, RUNNER, { owner: "S-1-5-18", aces: ["S-1-5-18"] })).toEqual(["an ACE of type ZZ: (ZZ;;FA;;;SY)"]);
+    expect(daclProblems(`O:SYD:(A;;FA;;;SY`, RUNNER, { owner: "S-1-5-18", aces: ["S-1-5-18"] })).toEqual(["an ACE it can't read: (A;;FA;;;SY"]);
+    expect(daclProblems(`O:SYD:(A;;FA;;SY)`, RUNNER, { owner: "S-1-5-18", aces: ["S-1-5-18"] })).toEqual(["an ACE it can't read: (A;;FA;;SY"]);
+    // An alias Windows gave no SID for, an entry Windows didn't list, or a full SID that isn't the one Windows read there.
+    expect(daclProblems(`O:SYD:(A;;FA;;;LA)`, RUNNER, { owner: "S-1-5-18", aces: [null] })).toEqual(["an ACE whose SID Windows didn't resolve to LA: (A;;FA;;;LA) → none"]);
+    expect(daclProblems(`O:SYD:(A;;FA;;;SY)(A;;FA;;;LA)`, RUNNER, { owner: "S-1-5-18", aces: ["S-1-5-18"] })).toEqual([
+      "an ACE whose SID Windows didn't resolve to LA: (A;;FA;;;LA) → none",
+      "the SDDL has 2 ACE(s), Windows read 1",
+    ]);
+    expect(daclProblems(`O:SYD:(A;;FA;;;S-1-5-18)`, RUNNER, { owner: "S-1-5-18", aces: ["S-1-1-0"] })).toEqual([
+      "an ACE whose SID Windows didn't resolve to S-1-5-18: (A;;FA;;;S-1-5-18) → S-1-1-0",
+    ]);
+    expect(daclProblems(`O:SYD:(A;;FA;;;SY)`, RUNNER, { owner: "S-1-5-18", aces: ["S-1-5-18", "S-1-1-0"] })).toEqual(["the SDDL has 1 ACE(s), Windows read 2"]);
   });
 
   it("finds the DACL after an owner or group whose short name ends in D", () => {
-    expect(daclProblems(`O:DDG:EDD:(A;;FA;;;WD)`, USER)).toEqual(["allows WD: (A;;FA;;;WD)"]);
+    const sddl = `O:BAG:EDD:(A;;FA;;;WD)`;
+    expect(daclProblems(sddl, RUNNER, resolvedOn(sddl))).toEqual(["allows WD (S-1-1-0): (A;;FA;;;WD)"]);
   });
 });
