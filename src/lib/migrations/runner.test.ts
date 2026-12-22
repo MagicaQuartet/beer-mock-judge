@@ -199,13 +199,21 @@ describe("migrateDatabase", () => {
     expect((await migrateDatabase(db, { migrations: MIGRATIONS, databaseFile: file })).applied).toEqual(NAMES.slice(3));
   });
 
-  it("refuses a database that records a migration this build doesn't know (a newer app's)", async () => {
+  // Given before the standalone entry's data check (exit 25), so the server folder is moved aside
+  // before a new copy, or out of the app folder before an update: either alone could delete a data
+  // file there (#98).
+  it("refuses a database that records a migration this build doesn't know (a newer app's), moving the server folder aside first", async () => {
     const { db, file, dir } = freshDb();
     await migrateDatabase(db, { migrations: MIGRATIONS, databaseFile: file });
     const older = MIGRATIONS.slice(0, -1);
     const refusal = migrateDatabase(db, { migrations: older, databaseFile: file });
     await expect(refusal).rejects.toBeInstanceOf(MigrationRefusal);
-    await expect(refusal).rejects.toThrow(new RegExp(`모르는 마이그레이션.*${NAMES.at(-1)}.*업데이트`));
+    await expect(refusal).rejects.toMatchObject({ kind: "refused" });
+    await expect(refusal).rejects.toThrow(
+      `이 앱이 모르는 마이그레이션이 데이터베이스에 적용되어 있습니다: ${NAMES.at(-1)}. ` +
+        "더 새로운 버전의 앱이 쓰던 데이터베이스일 수 있으니, 서버 폴더를 다른 이름으로 옮겨 두고 최신 버전의 서버 폴더를 새로 복사해 주세요" +
+        "(앱이라면 앱 폴더 밖으로 옮긴 뒤 최신 버전으로 업데이트해 주세요).",
+    );
     expect(backupsIn(dir)).toEqual([]);
   });
 

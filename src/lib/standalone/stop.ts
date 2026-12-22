@@ -73,9 +73,15 @@ export type StopRequest = {
 /**
  * Treats the IPC channel closing as a stop request (#80): the desktop shell's
  * `child.disconnect()`, or the shell dying, which closes the channel (run on
- * macOS; Windows by reading Node's docs and libuv; Linux not run). Node's
- * `kill()` on Windows ends a process at once (`TerminateProcess`, for SIGTERM
- * as for SIGKILL), so a signal can't ask the entry there to stop gracefully.
+ * macOS under Node 22.24.0, and under Electron 45.8.0's Node (24.24.0) on
+ * Linux, macOS and Windows by the caller check's real-channel tests in
+ * entry.test.ts). On Windows a child forked without `detached`, as the shell
+ * forks it, is in a job object that ends it with the shell
+ * (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, by reading libuv), racing that close:
+ * it may get no drain or only part of one, and a migration or a VACUUM under
+ * way is cut off. Node's `kill()` on Windows ends a process at once
+ * (`TerminateProcess`, for SIGTERM as for SIGKILL), so a signal can't ask
+ * the entry there to stop gracefully.
  *
  * From when this runs until the server is ready, a SIGTERM or SIGINT is the
  * same stop request, not Node's default (which ends the process at once,

@@ -6,7 +6,7 @@
 // test here runs where its spelling or owner exists (the gate's macOS does)
 // and skips elsewhere.
 import { fork } from "node:child_process";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { buildSync } from "esbuild";
 import { afterAll, describe, expect, it } from "vitest";
@@ -94,6 +94,21 @@ describe("runServerEntry", () => {
       chmodSync(file, 0o000);
       try {
         await refusesData(bundle, `서버 폴더의 public 폴더(${path.join(bundle, "public")})의 ${path.join("a", "unreadable.txt")}을(를) 확인하지 못했습니다(EACCES). ${DATA_UNKNOWN}`);
+      } finally {
+        chmodSync(file, 0o600);
+      }
+    });
+
+    // A regular file in place of a folder Next serves that can't be read for its first bytes: 25,
+    // never 24, as it may be data (PR #92's final round, security n1; #98).
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("refuses with exit 25 a file in place of a folder Next serves that can't be read, naming it", async () => {
+      const bundle = fakeBundle();
+      const file = path.join(bundle, "public");
+      rmSync(file, { recursive: true, force: true });
+      writeFileSync(file, "x");
+      chmodSync(file, 0o000);
+      try {
+        await refusesData(bundle, `서버 폴더의 public 폴더 자리에 있는 파일(${file})을 확인하지 못했습니다(EACCES). ${DATA_UNKNOWN}`);
       } finally {
         chmodSync(file, 0o600);
       }

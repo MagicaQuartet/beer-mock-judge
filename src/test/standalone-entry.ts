@@ -130,7 +130,7 @@ async function refusesBeforeNext(bundle: string, code: number, message: (remedy:
 }
 
 /** `text` as a regular expression that matches it literally. */
-const literally = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export const literally = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The start of the refusal of a database file in the bundle (`databaseFileProblem`, #87). */
 export const databaseInBundle = (databaseFile: string, bundle: string) =>

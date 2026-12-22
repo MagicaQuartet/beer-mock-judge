@@ -166,6 +166,10 @@ describe("bootstrapDatabase: retention at every start", () => {
         },
       });
       await expect(refusal).rejects.toBeInstanceOf(MigrationRefusal);
+      // "refused", which the entry maps to exit 21: "busy" would be 22, "close the other program and
+      // start again", for a database in the wrong place. The entry's own tests stand a fake bootstrap
+      // in for this one, so only these two pin the kind (PR #92's final round, code m2; #98).
+      await expect(refusal).rejects.toMatchObject({ kind: "refused" });
       await expect(refusal).rejects.toThrow("refused here");
       expect(seen.map((file) => realpathSync.native(file))).toEqual([realpathSync.native(databaseFile)]);
       expect(readdirSync(dir).sort()).toEqual([path.basename(expired), "app.db"].sort());
@@ -184,6 +188,7 @@ describe("bootstrapDatabase: retention at every start", () => {
     const refused = new PrismaClient({ datasourceUrl: `file:${databaseFile}?connection_limit=1` });
     try {
       const refusal = bootstrapDatabase(refused, { databaseFile, migrationsDir: MIGRATIONS_DIR, now: () => now, checkOpened: () => "refused here" });
+      await expect(refusal).rejects.toMatchObject({ kind: "refused" });
       await expect(refusal).rejects.toThrow("refused here");
       expect(readdirSync(path.dirname(databaseFile))).toEqual(["app.db"]);
       expect(statSync(databaseFile).size).toBe(0);
