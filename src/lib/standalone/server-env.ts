@@ -140,27 +140,35 @@ export function isDataHeader(bytes: Uint8Array): boolean {
 }
 
 /**
- * Every regular file under `dir` whose first 16 bytes (at most) start a
- * SQLite database, journal or WAL (`isDataHeader`), relative to `dir` and
- * sorted; symlinks are not followed, and nothing else is opened (a FIFO
- * would block). Any error listing or reading is thrown.
+ * Whether the file at `file`, which the caller has found to be a regular
+ * file (never a FIFO, which would block), starts a SQLite database, journal
+ * or WAL (`isDataHeader`, from its first 16 bytes at most). Any error
+ * opening or reading it is thrown.
+ */
+export function startsWithDataHeader(file: string): boolean {
+  const bytes = Buffer.alloc(SQLITE_HEADER.length);
+  const fd = openSync(file, "r");
+  try {
+    const read = readSync(fd, bytes, 0, bytes.length, 0);
+    return isDataHeader(bytes.subarray(0, read));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Every regular file under `dir` that starts a SQLite database, journal or
+ * WAL (`startsWithDataHeader`), relative to `dir` and sorted; symlinks are
+ * not followed, and nothing else is opened (a FIFO would block). Any error
+ * listing or reading is thrown.
  */
 export function dataHeaderFilesIn(dir: string): string[] {
   const found: string[] = [];
-  const bytes = Buffer.alloc(SQLITE_HEADER.length);
   const walk = (relative: string) => {
     for (const entry of readdirSync(path.join(dir, relative), { withFileTypes: true })) {
       const child = path.join(relative, entry.name);
       if (entry.isDirectory()) walk(child);
-      else if (entry.isFile()) {
-        const fd = openSync(path.join(dir, child), "r");
-        try {
-          const read = readSync(fd, bytes, 0, bytes.length, 0);
-          if (isDataHeader(bytes.subarray(0, read))) found.push(child);
-        } finally {
-          closeSync(fd);
-        }
-      }
+      else if (entry.isFile() && startsWithDataHeader(path.join(dir, child))) found.push(child);
     }
   };
   walk("");

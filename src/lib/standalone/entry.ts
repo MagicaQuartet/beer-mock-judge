@@ -26,6 +26,7 @@ import {
   keyFilesIn,
   parseServerEnv,
   pickQueryEngine,
+  startsWithDataHeader,
   symlinksIn,
 } from "@/lib/standalone/server-env";
 import { type StopProcess, stopOnDisconnect } from "@/lib/standalone/stop";
@@ -33,36 +34,42 @@ import { type CertificatePair, ensureCertificate, ipBytes, mustCoverAddresses } 
 
 /**
  * The entry's exit codes, one per kind of failure, so the desktop shell can
- * word its dialog without parsing stderr; no code covers both a remedy that
- * deletes something and one that must not (a data file in the bundle has its
- * own, 25: PR #92 round 2). Every refusal happens before the port opens. Codes
- * 2–19 are left to Node's own.
+ * word its dialog without parsing stderr. A data file in the bundle has its
+ * own code, 25, whose remedy moves it and never deletes it, apart from 24,
+ * whose remedies may delete a key, a link or BJCP_TLS_DIR (PR #92 round 2).
+ * A refusal before 25's check can't rule out data in the bundle, so its
+ * remedy never deletes the server folder or reinstalls the app over it: it
+ * has the folder moved aside first (#98). Both are rules for the messages'
+ * wording, kept by the tests that pin each message, not by the codes.
+ * Every refusal happens before the port opens. Codes 2–19 are left to
+ * Node's own.
  */
 export const EXIT_CODES = {
   /**
    * An unexpected failure, including Next's own once it runs (Next exits 1,
    * e.g. on EADDRINUSE after our check), and with BJCP_TLS_DIR the HTTPS
    * listener failing to listen after Next did, or the OS giving Next's own
-   * listener PORT itself (`ELOCALPORT`): the entry closes Next and exits within
-   * `FRONT_FAILURE_EXIT_MS`; and a stop once the server is ready that nothing
-   * listens for (no SIGTERM cleanup registered), which would leave the server
-   * running (`stopOnDisconnect`).
+   * listener PORT itself (`ELOCALPORT`): the entry closes Next and exits
+   * within `FRONT_FAILURE_EXIT_MS`; and a stop once the server is ready that
+   * nothing listens for (no SIGTERM cleanup registered), which would leave
+   * the server running (`stopOnDisconnect`).
    */
   crash: 1,
   /**
    * The environment or the bundle is unusable: DATABASE_URL (also a database
-   * file in the bundle or in BJCP_TLS_DIR as the check before the open follows
-   * its path, or one whose path that check can't follow: a link loop, more than
-   * 40 links, a folder it can't read), PORT, HOSTNAME (including an address
-   * this computer doesn't have), BJCP_TLS_DIR (also one overlapping the bundle,
-   * or whose path can't be followed to tell) or BJCP_LOCAL_PORT (including
-   * BJCP_TLS_DIR with BJCP_LAN_HTTP=1, or with a BJCP_LAN_ORIGIN other than
-   * https://<the address served>:<PORT> (an IPv4-mapped address in any spelling
-   * included)), a variable that turns off the graceful stop
-   * (NEXT_MANUAL_SIG_HANDLE, NEXT_CPU_PROF or __NEXT_PRIVATE_CPU_PROFILE, when
-   * not empty), a `.env*` file, no query engine for this platform and CPU, a
-   * Node that may not load it (native addons blocked), or module lookup that
-   * can't be confined (README "Exit codes"). Nothing is created.
+   * file in the bundle or in BJCP_TLS_DIR as the check before the open
+   * follows its path, or one whose path that check can't follow: a link
+   * loop, more than 40 links, a folder it can't read), PORT, HOSTNAME
+   * (including an address this computer doesn't have), BJCP_TLS_DIR (also
+   * one overlapping the bundle, or whose path can't be followed to tell) or
+   * BJCP_LOCAL_PORT (including BJCP_TLS_DIR with BJCP_LAN_HTTP=1, or with a
+   * BJCP_LAN_ORIGIN other than https://<the address served>:<PORT> (an
+   * IPv4-mapped address in any spelling included)), a variable that turns
+   * off the graceful stop (NEXT_MANUAL_SIG_HANDLE, NEXT_CPU_PROF or
+   * __NEXT_PRIVATE_CPU_PROFILE, when not empty), a `.env*` file, no query
+   * engine for this platform and CPU, a Node that may not load it (native
+   * addons blocked), or module lookup that can't be confined (README "Exit
+   * codes"). Nothing is created.
    */
   config: 20,
   /**
@@ -70,10 +77,13 @@ export const EXIT_CODES = {
    * is unchanged or backed up. Also when the database file SQLite opened, or
    * the folder its backups go to, is in the bundle or in BJCP_TLS_DIR, or
    * either can't be resolved (checked right after the open, before anything is
-   * pruned or migrated; a first start leaves an empty file).
+   * migrated; a first start leaves an empty file).
    */
   database: 21,
-  /** Another program holds the database file. Closing it and starting again works. */
+  /**
+   * Another program holds the database file. Closing it and starting again
+   * works.
+   */
   databaseBusy: 22,
   /** PORT, or a BJCP_LOCAL_PORT other than 0, is already in use. */
   portInUse: 23,
@@ -85,18 +95,20 @@ export const EXIT_CODES = {
    * be removed, for over 5 s. Also, just before Next starts, with or without
    * BJCP_TLS_DIR, once the data check (25) has passed: a key or PEM file or a
    * symlink in a folder Next serves without login (`public/`, `.next/static/`,
-   * `static/`), or one of those that is itself a symlink or isn't a folder. An
-   * unreadable pair is made again, not refused.
+   * `static/`), or one of those folders that is itself a symlink or isn't a
+   * folder (a file in its place that starts with a data header, or can't be
+   * read, is 25's). An unreadable pair is made again, not refused.
    */
   tls: 24,
   /**
-   * Just before Next starts, with or without BJCP_TLS_DIR, and before the check
-   * of 24: a file named as a database, journal, WAL or backup anywhere in the
-   * bundle, or one starting with a SQLite database, journal or WAL header in a
-   * folder Next serves without login (a hard link or a renamed copy counts), or
-   * a folder or file in the bundle the check can't read (a data file can't be
-   * ruled out). Its message says to move the file, with the files named after
-   * it, out of the bundle and BJCP_TLS_DIR, never to delete it.
+   * Just before Next starts, with or without BJCP_TLS_DIR, and before the
+   * check of 24: a file named as a database, journal, WAL or backup anywhere
+   * in the bundle, or one starting with a SQLite database, journal or WAL
+   * header in a folder Next serves without login or in place of one (a hard
+   * link or a renamed copy counts), or a folder or file in the bundle the
+   * check can't read (a data file can't be ruled out). Its message says to
+   * move the file, with the files named after it, out of the bundle and
+   * BJCP_TLS_DIR, never to delete it.
    */
   dataInBundle: 25,
 } as const;
@@ -119,6 +131,14 @@ const NOT_STARTED = "서버를 시작하지 않았습니다.";
 const BUSY_MESSAGE =
   "다른 프로그램이 데이터베이스 파일을 쓰고 있어 데이터베이스를 준비하지 못했습니다. " +
   "그 파일을 연 프로그램(먼저 실행한 서버, DB 편집 도구 등)을 닫고 다시 시작해 주세요.";
+/**
+ * What a refusal that runs before the data check (25) asks of the desktop
+ * app: a reinstall or an update replaces the app folder and deletes
+ * whatever the server folder in it holds, a database that check hasn't
+ * ruled out included, so the server folder is moved out of the app folder
+ * first (#98).
+ */
+const APP_REINSTALL = "(데스크톱 앱이라면 서버 폴더를 앱 폴더 밖으로 옮긴 뒤 앱을 다시 설치하거나 업데이트해 주세요)";
 
 type TextSink = { write(text: string): unknown };
 type RedactableStream = { write: (...args: never[]) => boolean };
@@ -250,9 +270,8 @@ function realPathOf(dir: string): string {
  */
 function confinementRefusal(detail?: string, registerHooks = false): { error: string } {
   const head = `이 Node.js(${process.version})에서는 모듈 검색 범위를 서버 폴더로 제한할 수 없습니다`;
-  const app = "(데스크톱 앱이라면 앱을 다시 설치하거나 업데이트해 주세요)";
-  const options = `모듈 훅 등록을 막는 Node.js 실행 옵션이 있다면 빼고 다시 시작해 주세요${app}.`;
-  if (detail === undefined) return { error: `${head}. Node.js 20.6 이상에서 실행해 주세요${app}.` };
+  const options = `모듈 훅 등록을 막는 Node.js 실행 옵션이 있다면 빼고 다시 시작해 주세요${APP_REINSTALL}.`;
+  if (detail === undefined) return { error: `${head}. Node.js 20.6 이상에서 실행해 주세요${APP_REINSTALL}.` };
   if (registerHooks) return { error: `${head}(${detail}). ${options}` };
   return {
     error:
@@ -611,9 +630,15 @@ export function addonsAllowed(dlopen: (module: { exports: unknown }, filename: s
 const ADDONS_BLOCKED =
   "이 Node.js는 네이티브 애드온을 불러오지 못하게 실행되어 데이터베이스 엔진을 열 수 없습니다. " +
   "Node.js를 --permission으로 실행한다면 --allow-addons(Node.js 20.12 이상)를 함께 지정하고, --no-addons로 실행한다면 빼고 다시 시작해 주세요" +
-  "(데스크톱 앱이라면 앱을 다시 설치하거나 업데이트해 주세요).";
+  `${APP_REINSTALL}.`;
 
-/** The bundle's query engine for this platform, or the entry's refusal. */
+/**
+ * The bundle's query engine for this platform, or the entry's refusal. The
+ * refusal comes before the database checks (`databaseFileProblem`, 25's
+ * `bundleDataProblem`), so the bundle may still hold the database: its
+ * remedy has the server folder moved aside and a new one copied, never
+ * deleted or reinstalled over (#98).
+ */
 export function bundledEngine(
   bundleDir: string,
   platform: string,
@@ -629,7 +654,11 @@ export function bundledEngine(
   }
   const engine = pickQueryEngine(files, platform, arch);
   if (engine) return path.join(dir, engine);
-  return { error: `서버 폴더에 이 컴퓨터(${platform}-${arch})용 데이터베이스 엔진 파일이 없습니다. 앱을 다시 설치해 주세요.` };
+  return {
+    error:
+      `서버 폴더에 이 컴퓨터(${platform}-${arch})용 데이터베이스 엔진 파일이 없습니다. ` +
+      "서버 폴더를 다른 이름으로 옮겨 두고 이 컴퓨터용으로 빌드한 서버 폴더를 새로 복사해 주세요(앱이라면 앱 폴더 밖으로 옮긴 뒤 다시 설치해 주세요).",
+  };
 }
 
 /** Addresses every computer can listen on, so not probed. */
@@ -940,9 +969,17 @@ const UNFOLLOWED_REMEDY = "데이터베이스는 서버 폴더(앱 폴더)와 BJ
  * gives EISDIR: on Windows, a volume that bypasses the Volume Mount Manager
  * (a RAM disk, some virtual disks) has no final path to ask for, and no
  * other path fixes that (libuv `fs__realpath`, by reading; PR #92 round 2).
+ * A database already on such a drive is moved with the same steps as in
+ * every other refusal of where it is, to a regular local drive (#98). The
+ * desktop app's exit-21 dialog points at three parts of this text:
+ * "실제 경로를 확인", "RAM 디스크나 가상 디스크" and the
+ * DATABASE_URL step (desktop/src/exit-dialog.ts); a rewording keeps them
+ * or changes that dialog in the same PR.
  */
 const NO_FINAL_PATH_REMEDY =
-  "이 드라이브에서는 실제 경로를 확인할 수 없습니다(RAM 디스크나 가상 디스크 등). 데이터베이스와 서버 폴더, BJCP_TLS_DIR은 일반 로컬 드라이브(예: %LOCALAPPDATA%)에 두어 주세요.";
+  "이 드라이브에서는 실제 경로를 확인할 수 없습니다(RAM 디스크나 가상 디스크 등). " +
+  "데이터베이스와 서버 폴더, BJCP_TLS_DIR은 일반 로컬 드라이브(예: %LOCALAPPDATA%)에 두어 주세요. " +
+  `데이터베이스가 그런 드라이브에 있다면 ${moveDatabase(null, "일반 로컬 드라이브의 다른 폴더")}`;
 
 /**
  * How a refusal of where the database is asks for it to be moved, never
@@ -950,14 +987,15 @@ const NO_FINAL_PATH_REMEDY =
  * shown when it differs from the path in `DATABASE_URL`, so a link isn't
  * moved in its place) and the files beside it whose names start with its
  * name (SQLite names its journal, WAL and shared-memory files from the real
- * path), and the backups beside the path as given (`backupFilePath`) (#87,
- * #88; PR #92 round 1).
+ * path), and the backups beside the path as given (`backupFilePath`), to
+ * `to`: by default a folder outside the ones the message has just named
+ * (#87, #88; PR #92 round 1; `to`, #98).
  */
-function moveDatabase(realFile: string | null): string {
+function moveDatabase(realFile: string | null, to = "그 밖의 다른 폴더"): string {
   return (
     `서버를 끈 채로, 지우지 말고 이름도 바꾸지 말고, 실제 데이터베이스 파일${realFile === null ? "" : `(실제 위치: ${realFile})`}과 ` +
     "그 옆에서 이름이 그 파일 이름으로 시작하는 파일(-journal, -wal, -shm), 그리고 DATABASE_URL 경로 옆의 백업 파일(이름에 .backup-이 들어간 파일)을 " +
-    "모두 그 밖의 다른 폴더로 옮긴 뒤 DATABASE_URL을 옮긴 경로로 지정해 주세요."
+    `모두 ${to}로 옮긴 뒤 DATABASE_URL을 옮긴 경로로 지정해 주세요.`
   );
 }
 
@@ -1074,8 +1112,16 @@ const DATA_UNKNOWN = "데이터베이스 파일이 들어 있는지 알 수 없�
  * `SERVED_DIRS` holds a file that starts with a SQLite database, journal or
  * WAL header (`dataHeaderFilesIn`, whatever its name: a hard link or a
  * renamed copy); or when a folder or file it reads can't be read, so a data
- * file can't be ruled out. A served folder that is a link is never read
- * through; `servedKeyFiles` refuses it. Its own code, since its remedy moves
+ * file can't be ruled out. A regular file in a served folder's place is
+ * read the same way: one with a data header, or one it can't read, refuses
+ * here, and any other is left to `servedKeyFiles` (24, "isn't a folder"),
+ * whose remedies may delete (PR #92's final round, security n1; #98). A
+ * served folder that is a link is never read through; `servedKeyFiles`
+ * refuses it. Nor is one whose path can't be looked up: with `.next` itself
+ * a file, `.next/static` gives ENOTDIR on POSIX, which `servedKeyFiles`
+ * refuses with 24 and a message that deletes nothing, and ENOENT on Windows
+ * (gotchas/tooling.md), which passes as a missing folder; `.next` isn't
+ * served, so its header isn't read. Its own code, since its remedy moves
  * the file, with the files named after it, out of the bundle and
  * `BJCP_TLS_DIR`, and never deletes it, where 24's remedies delete a key or
  * a link (#88; PR #92 rounds 1 and 2). Headers are read only in the served
@@ -1092,11 +1138,21 @@ function bundleDataProblem(bundleDir: string): string | null {
   for (const served of SERVED_DIRS) {
     const dir = path.join(bundleDir, served);
     // A folder that can't be lstat'd, or is a link, is refused by servedKeyFiles, with a remedy that deletes no data.
+    let folder;
     try {
-      if (!lstatSync(dir).isDirectory()) continue;
+      folder = lstatSync(dir);
     } catch {
       continue;
     }
+    if (folder.isFile()) {
+      try {
+        if (startsWithDataHeader(dir)) data.add(served);
+      } catch (error) {
+        return `서버 폴더의 ${served} 폴더 자리에 있는 파일(${dir})을 확인하지 못했습니다(${codeOf(error)}). ${DATA_UNKNOWN}`;
+      }
+      continue;
+    }
+    if (!folder.isDirectory()) continue;
     try {
       for (const file of dataHeaderFilesIn(dir)) data.add(path.join(served, file));
     } catch (error) {
@@ -1115,7 +1171,9 @@ function bundleDataProblem(bundleDir: string): string | null {
  * The refusal (exit 24), once `bundleDataProblem` has passed, when a folder
  * of `SERVED_DIRS` holds a key or PEM file (`keyFilesIn`) or a symlink
  * (`symlinksIn`), is a symlink itself, or isn't a folder that can be read
- * (naming what failed); null when none does. A folder that doesn't exist
+ * (naming what failed; a file in its place reaches here only once
+ * `bundleDataProblem` has read it and found no data header); null when none
+ * does. A folder that doesn't exist
  * holds nothing. Next follows links there, and the build never puts one in
  * the bundle (`checkBundle`), so a link was added later and may lead
  * anywhere, the database's folder or `BJCP_TLS_DIR` included; links are
@@ -1130,8 +1188,9 @@ function bundleDataProblem(bundleDir: string): string | null {
  * deletes the target and keeps the link); and `BJCP_TLS_DIR`, which doesn't
  * hold the database SQLite opened (`databaseFileProblem`,
  * `openedDatabaseProblem`). A served folder that is itself a link has the
- * server folder moved aside, never deleted, and copied again (#87, #88; PR
- * #92 rounds 1 and 2).
+ * server folder moved aside, never deleted, and copied again, or for the
+ * app moved out of the app folder before the reinstall (#87, #88; PR #92
+ * rounds 1 and 2; the app's step, #98).
  */
 function servedKeyFiles(bundleDir: string, tls: boolean): string | null {
   const unserved = "이 폴더의 파일은 로그인 없이 누구에게나 보이므로 서버를 시작하지 않습니다.";
@@ -1153,7 +1212,7 @@ function servedKeyFiles(bundleDir: string, tls: boolean): string | null {
       // leave the app without the folder (no JS or CSS for .next/static), and copying the server
       // folder over the old one keeps the link (BSD cp: "Not a directory"; PR #86 round 2).
       if (served === BUNDLE.legacyStaticDir) return `${where}가 심볼릭 링크입니다. ${unserved} 빌드는 이 폴더를 만들지 않으니 ${linkOnly}, ${remedy}`;
-      return `${where}가 심볼릭 링크입니다. ${unserved} 그 자리에는 빌드가 만든 폴더가 있어야 하니 서버 폴더를 다른 이름으로 옮겨 두고 새로 복사하고(앱이라면 다시 설치하고), ${remedy}`;
+      return `${where}가 심볼릭 링크입니다. ${unserved} 그 자리에는 빌드가 만든 폴더가 있어야 하니 서버 폴더를 다른 이름으로 옮겨 두고 새로 복사하고(앱이라면 앱 폴더 밖으로 옮긴 뒤 다시 설치하고), ${remedy}`;
     }
     let keys: string[];
     let links: string[];
@@ -1178,35 +1237,41 @@ function servedKeyFiles(bundleDir: string, tls: boolean): string | null {
 /**
  * The entry, in order: owner-only file permissions; read and check the
  * environment (a variable that turns off the graceful stop,
- * NEXT_MANUAL_SIG_HANDLE, NEXT_CPU_PROF or __NEXT_PRIVATE_CPU_PROFILE, when not
- * empty, included), the bundle, this Node, the bind address, `BJCP_TLS_DIR`
- * overlapping the bundle, or whose path can't be followed to tell
- * (`tlsDirProblem`), and a database file in the bundle or in `BJCP_TLS_DIR` as
- * the check before the open follows its path, or one whose path that check
- * can't follow (`databaseFileProblem`) (refuse → `config`, nothing written);
- * hand `DATABASE_URL` (as validated), `PORT`, `HOSTNAME` and the bundle's
- * engine to Next and Prisma through `env`; check the port (`portInUse`); with
- * `BJCP_TLS_DIR`, settle the certificate (`tls`); bootstrap the database
- * (`database` / `databaseBusy`; right after the open, the database file SQLite
- * opened, or the folder its backups go to, in the bundle or in `BJCP_TLS_DIR`,
- * or either unresolvable, refuses as `database`: `openedDatabaseProblem`; the
- * client is always disconnected); with or without HTTPS, check that the bundle
- * holds no file named as data, no folder Next serves without login holds one
- * with a data header, and the check could read them all (`dataInBundle`,
- * `bundleDataProblem`), then that no folder Next serves holds a key or a link,
- * is a link, or isn't a folder (`tls`, `servedKeyFiles`); then start Next. With
- * HTTPS, Next gets `LOCAL_HOST` and the local port instead of `HOSTNAME` and
- * `PORT`, which the TLS listener takes (`announceWhenListening`). A stop asked
- * for while starting (`stopRequested`, awaited, so that a close Node hasn't
- * read yet counts) is honoured before the database step, inside it just before
- * the start's VACUUM (#93, skipped then; the next start runs it), and again
- * after it, before the served-folders checks (so a stop read only then may
- * still end in `dataInBundle` or `tls`), so a migration or a VACUUM under way
- * is finished, never cut off (a VACUUM's time grows with the file); the
- * fingerprint line and the bootstrap summary are written only after the check
- * before them, so a stop writes nothing more. Returns the exit code (0 once
- * Next is started: the process then lives as long as Next's server; 0 too
- * when stopped before that).
+ * NEXT_MANUAL_SIG_HANDLE, NEXT_CPU_PROF or __NEXT_PRIVATE_CPU_PROFILE, when
+ * not empty, included), the bundle, this Node, the bind address,
+ * `BJCP_TLS_DIR` overlapping the bundle, or whose path can't be followed to
+ * tell (`tlsDirProblem`), and a database file in the bundle or in
+ * `BJCP_TLS_DIR` as the check before the open follows its path, or one
+ * whose path that check can't follow (`databaseFileProblem`) (refuse →
+ * `config`, nothing written); hand `DATABASE_URL` (as validated), `PORT`,
+ * `HOSTNAME` and the bundle's engine to Next and Prisma through `env`; check
+ * the port (`portInUse`); with `BJCP_TLS_DIR`, settle the certificate
+ * (`tls`); bootstrap the database (`database` / `databaseBusy`; right after
+ * the open, the database file SQLite opened, or the folder its backups go
+ * to, in the bundle or in `BJCP_TLS_DIR`, or either unresolvable, refuses as
+ * `database`: `openedDatabaseProblem`; the client is always disconnected);
+ * with or without HTTPS, check that the bundle holds no file named as data,
+ * no folder Next serves without login holds one with a data header or is
+ * one, and the check could read them all (`dataInBundle`,
+ * `bundleDataProblem`), then that no folder Next serves holds a key or a
+ * link, is a link, or isn't a folder (a file there without a data header;
+ * `tls`, `servedKeyFiles`); then start Next. A refusal's remedy is given
+ * before every later check has run, so each one before `bundleDataProblem`
+ * (the engine's, addons', confinement's and the database's included) can't
+ * rule out data in the bundle and never deletes the server folder or has
+ * the app reinstalled over it (#98). With HTTPS, Next gets `LOCAL_HOST` and
+ * the local port instead of `HOSTNAME` and `PORT`, which the TLS listener
+ * takes (`announceWhenListening`). A stop asked for while starting
+ * (`stopRequested`, awaited, so that a close Node hasn't read yet counts)
+ * is honoured before the database step, inside it just before the start's
+ * VACUUM (#93, skipped then; the next start runs it), and again after it,
+ * before the served-folders checks (so a stop read only then may still end
+ * in `dataInBundle` or `tls`), so a migration or a VACUUM under way is
+ * finished, never cut off (a VACUUM's time grows with the file); the
+ * fingerprint line and the bootstrap summary are written only after the
+ * check before them, so a stop writes nothing more. Returns the exit code
+ * (0 once Next is started: the process then lives as long as Next's
+ * server; 0 too when stopped before that).
  */
 export async function runServerEntry(deps: ServerEntryDeps): Promise<number> {
   const refuse = (code: number, message: string) => {
