@@ -2,6 +2,7 @@
 
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { db } from "@/lib/db";
 import { getDummyHash, hashPassword, verifyPassword } from "@/lib/auth/password";
 import { requireUser } from "@/lib/auth/require-user";
@@ -27,7 +28,7 @@ import {
 } from "@/lib/auth/validation";
 import { echoValues, formErrorsFrom, formFields } from "@/lib/form";
 import { isUniqueViolation } from "@/lib/prisma-errors";
-import { vacuumDatabase } from "@/lib/vacuum";
+import { requestVacuum } from "@/lib/vacuum";
 
 const INVALID_CREDENTIALS = "아이디 또는 비밀번호가 올바르지 않습니다.";
 
@@ -118,16 +119,17 @@ export async function deleteAccount(
   // One transaction: room cleanup (rooms.md "Account deletion"), then the user
   // row via deleteMany (idempotent under a double submit). Sessions and
   // participations cascade; Room.headUserId is SetNull.
-  await deleteUserAccount(db, user.id);
+  const deletion = await deleteUserAccount(db, user.id);
   clearSessionCookie(await cookies());
-  // Rewrite the file so the member's earlier versions (and rows deleted before
-  // #93) don't stay in its free space. After the commit and the cookie, and it
-  // never throws: a failure (a full disk) can't undo or fail the deletion. The
-  // standalone server retries at its next start, and every deletion retries.
-  const vacuum = await vacuumDatabase(db);
-  if (!vacuum.ok) {
-    const reason = vacuum.error instanceof Error ? vacuum.error.message : String(vacuum.error);
-    console.error(`VACUUM after an account deletion failed; the next start or deletion retries it: ${reason}`);
+  if (deletion === "left-for-vacuum") {
+    console.warn("An account deletion ran without overwriting (a full disk or a timeout); the VACUUM after it removes the bytes.");
   }
+  // Rewrite the file so the member's earlier versions (and rows deleted before
+  // #93, or left by a deletion that couldn't overwrite) don't stay in its free
+  // space. After the response, coalesced with other deletions and at most one
+  // run a minute (`requestVacuum`): it holds the one connection for as long as
+  // the whole file takes, and deletions are open to anyone. It never throws,
+  // and a failure (a full disk) is logged, never undoes or fails the deletion.
+  after(() => requestVacuum(db));
   redirect("/");
 }

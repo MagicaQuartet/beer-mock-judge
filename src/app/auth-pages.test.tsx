@@ -367,18 +367,19 @@ describe("account-deletion disclosure", () => {
     }
   });
 
-  // #93: an account deletion overwrites what it deletes and then VACUUMs the file (src/lib/vacuum.ts);
-  // a failed VACUUM is retried by the next deletion, and the desktop app (the standalone entry) at
-  // every start. The claim covers the database file only: the rollback journal and VACUUM's
+  // #93: an account deletion overwrites what it deletes (or, on a full disk or a timeout, deletes
+  // without overwriting) and then has the file VACUUMed (src/lib/vacuum.ts: right after, or a minute
+  // after the previous VACUUM); a failed VACUUM is retried by the next deletion, and the desktop app
+  // (the standalone entry) at every start. The claim covers the database file only: the rollback journal and VACUUM's
   // temporary file are unlinked, not overwritten, and an SSD keeps its own earlier copies.
   it("/privacy §3 says what an account deletion does to the database file, and claims only the file (#93)", () => {
     const text = textOf(renderToStaticMarkup(<PrivacyPage />));
     const s3 = text.slice(text.indexOf("3. 보유 기간 및 파기"), text.indexOf("4. 제3자 제공"));
     expect(s3).toContain(
-      "데이터베이스 파일에 남는 흔적: 데이터베이스는 지운 내용을 파일의 빈 공간에 한동안 남겨 둘 수 있습니다. 계정을 삭제하면 삭제하는 정보가 있던 자리를 데이터베이스 파일 안에서 덮어써 지우고, 이어서 파일 전체를 다시 정리(VACUUM)해 그 전에 고치거나 지운 내용(채점표를 고치기 전의 내용, 방을 종료할 때 지운 합의 점수 등)이 남긴 흔적도 없앱니다. 계정 삭제가 아닌 삭제와 수정이 남긴 흔적은 그다음 정리 때 없어집니다. 정리하지 못하면(디스크 공간이 부족한 경우 등) 다음에 계정이 삭제될 때 다시 정리하며, 데스크톱 앱은 시작할 때마다 정리합니다. 이 정리는 데이터베이스 파일에 대한 것입니다. 작업 중에 잠시 만들었다가 지우는 임시 파일(변경을 되돌리기 위한 저널 등)은 지우기만 할 뿐 덮어쓰지 않으며, 저장 장치(SSD 등)가 내부에 보관하는 이전 기록은 저장 장치가 관리하므로, 그런 곳에는 지운 내용이 한동안 남을 수 있습니다.",
+      "데이터베이스 파일에 남는 흔적: 데이터베이스는 지운 내용을 파일의 빈 공간에 한동안 남겨 둘 수 있습니다. 계정을 삭제하면 삭제하는 정보가 있던 자리를 데이터베이스 파일 안에서 덮어써 지우고, 이어서 파일 전체를 다시 정리(VACUUM)해 그 전에 고치거나 지운 내용(채점표를 고치기 전의 내용, 방을 종료할 때 지운 합의 점수 등)이 남긴 흔적도 없앱니다. 디스크 공간이 부족하거나 시간이 너무 오래 걸려 덮어쓰지 못하면 덮어쓰지 않고 삭제하며, 그 흔적도 이 정리로 없앱니다. 정리는 삭제를 마친 직후에 하되, 앞선 정리가 끝난 지 1분이 지나지 않았으면 1분이 지난 뒤에 합니다. 계정 삭제가 아닌 삭제와 수정이 남긴 흔적은 그다음 정리 때 없어집니다. 정리하지 못하면(디스크 공간이 부족하거나 그 전에 서버가 멈춘 경우 등) 다음에 계정이 삭제될 때 다시 정리하며, 데스크톱 앱은 시작할 때마다 정리합니다. 이 정리는 데이터베이스 파일에 대한 것입니다. 작업 중에 잠시 만들었다가 지우는 임시 파일(변경을 되돌리기 위한 저널 등)은 지우기만 할 뿐 덮어쓰지 않으며, 저장 장치(SSD 등)가 내부에 보관하는 이전 기록은 저장 장치가 관리하므로, 그런 곳에는 지운 내용이 한동안 남을 수 있습니다.",
     );
     expect(text).toContain(
-      "2026년 12월 22일: 계정을 삭제하면 삭제하는 정보를 데이터베이스 파일 안에서 덮어써 지우고 파일 전체를 다시 정리함(정리하지 못하면 다음 계정 삭제 때나 데스크톱 앱을 시작할 때 다시 정리, 임시 파일과 저장 장치 내부의 이전 기록은 제외) 추가",
+      "2026년 12월 22일: 계정을 삭제하면 삭제하는 정보를 데이터베이스 파일 안에서 덮어써 지우고(덮어쓰지 못하면 정리로 없앰) 파일 전체를 다시 정리함(앞선 정리 뒤 1분이 지나지 않았으면 1분 뒤에 정리, 정리하지 못하면 다음 계정 삭제 때나 데스크톱 앱을 시작할 때 다시 정리, 임시 파일과 저장 장치 내부의 이전 기록은 제외) 추가",
     );
     // Claims the code doesn't make good: it wipes the file, not the disk, and only after the VACUUM.
     for (const wrong of ["복구할 수 없", "완전히 삭제", "디스크에서도", "흔적이 전혀", "0으로 덮어"]) expect(text).not.toContain(wrong);
