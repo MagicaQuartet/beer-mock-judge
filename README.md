@@ -471,17 +471,20 @@ client closes it, or the caller's SIGKILL ends it.
   channel closed, or a second signal) changes nothing: the cleanup runs
   once, and the process still exits 0.
 - **While starting.** A stop asked for before the server is ready lets a
-  migration under way finish, then exits 0 before Next starts and writes
-  nothing more; with a channel, a write that fails because the caller is
-  gone is ignored. One asked for once Next has loaded waits for the ready
-  line, then runs the cleanup at once.
+  migration under way finish, and the start's `VACUUM` (#93) if it has
+  begun, then exits 0 before Next starts and writes nothing more; with a
+  channel, a write that fails because the caller is gone is ignored. A stop
+  asked for before the `VACUUM` begins skips it (the next start runs it). One
+  asked for once Next has loaded waits for the ready line, then runs the
+  cleanup at once.
 - **Timing.** Once the ready line is out, send SIGKILL, which ends the process
   with no cleanup, no sooner than 15 s after asking or, if the ready line came
   after asking, 15 s after that line (the database step is then over, and the
   cleanup runs at once). Before the ready line, wait for the exit: the stop
   first waits for the database step, which has no such bound (the backup's
-  locked-rename retry alone takes about 60 s, `RENAME_RETRY`, and one
-  migration may run up to 10 min, `MIGRATION_TIMEOUT_MS`).
+  locked-rename retry alone takes about 60 s, `RENAME_RETRY`, one migration
+  may run up to 10 min, `MIGRATION_TIMEOUT_MS`, and the `VACUUM`'s time grows
+  with the file: about 5 ms per MB on an Apple M1 Max).
 - **The caller's half.**
   - Keep the channel open for as long as the server should run: its
     closing is the stop. Only Node's IPC channel counts, so use `fork`;
@@ -651,12 +654,16 @@ Before the port opens, the entry:
 3. Seeds the style reference (idempotent).
 4. Rewrites the database file with only its live rows (`VACUUM`, #93), so
    rows deleted or changed earlier don't stay in its free space. An account
-   deletion does the same once it commits; this retries one that failed, and
-   clears what other deletes and edits left. It needs free disk space of about
-   twice the file and holds the database while it runs: about 0.7 s for a
-   103 MB file (one member's imported history at every row bound) on an Apple
-   M1 Max. If it fails (a full disk), the start goes on, the summary line says
-   so, and the next start tries again.
+   deletion has the same done after it (see "Backup"); this retries one that
+   failed or that a stop cut off, and clears what other deletes and edits
+   left. It needs free disk space of about twice the file (SQLite's temporary
+   copy, and a rollback journal as big as the file) and holds the database
+   while it runs. Its time grows with the file: about 5 ms per MB on an Apple
+   M1 Max, 3.7–4.0 s for a 750 MB file (one member's imported history at its
+   byte bound). If it fails (a full disk), the start goes on, the summary line
+   says so with SQLite's message, and the next start tries again. A stop asked
+   for before it begins skips it (the next start runs it); one asked for while
+   it runs waits for it.
 5. Starts Next's standalone server in the same process.
 
 It refuses the database (exit 21) when the database:
@@ -707,14 +714,31 @@ the server first, or use `sqlite3 <file> ".backup <copy>"` so the copy is
 consistent. There is no backup feature in the app itself.
 
 A file copy and `.backup` also copy the file's free space, which can hold the
-bytes of rows deleted or changed since the last `VACUUM`. The server VACUUMs
-after every account deletion, and the standalone server at every start too
-(#93). Bytes stay there after a VACUUM that failed, from deletes and edits
-since the last one, and from rows deleted before #93 on a server that hasn't
-VACUUMed since (`npm run host` and `npm start` VACUUM only after an account
-deletion). `sqlite3 <file> "VACUUM INTO '<copy>'"` writes the live rows only,
-as the pre-migration copies below and the desktop app's backup do; the target
-must not exist yet.
+bytes of rows deleted or changed since the last `VACUUM`. An account deletion
+overwrites what it deletes as it commits, and the server then VACUUMs the file:
+right after the deletion, or a minute after the previous VACUUM ended, so that
+deletions in quick succession share one (#93). The standalone server VACUUMs
+at every start too. Bytes stay there after a VACUUM that failed or that a stop
+cut off, from deletes and edits since the last one, and from rows deleted
+before #93 on a server that hasn't VACUUMed since (`npm run host` and
+`npm start` VACUUM only after an account deletion). This assumes SQLite's
+default rollback journal, which Prisma's engine uses (`journal_mode=delete`;
+nothing in the app turns on WAL). In a database switched to WAL by hand, a
+write goes to the `-wal` file first, and the old bytes stay in the main file
+until a checkpoint copies the change over. `sqlite3 <file> "VACUUM INTO
+'<copy>'"` writes the live rows only, as the pre-migration copies below and the
+desktop app's backup do; the target must not exist yet.
+
+An account deletion needs free disk space of about the member's own data:
+overwriting what it deletes journals every page it frees first. For one member
+at the imported history's byte bound (a 750 MB file) the rollback journal grew
+to 752 MB and the deletion took 3.2–5.8 s, against 54 MB and about 1 s without
+overwriting (Apple M1 Max). When the disk is too full for that, or the
+deletion outlasts its 30 s timeout, it is rolled back and runs once more
+without overwriting, so the member can still leave; the VACUUM after it
+removes the bytes, and needs about twice what is left in the file (its
+journal holds only the pages it keeps: 15 MB, not 160 MB, after deleting a
+member who held most of a 160 MB file).
 
 The standalone server copies the database before it applies migrations (above).
 
