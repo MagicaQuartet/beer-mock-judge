@@ -40,6 +40,20 @@ release workflow (#62).
 ## Data
 
 Kept in `~/Library/Application Support/BeerMockJudge` (macOS) or
-`%LOCALAPPDATA%\BeerMockJudge` (Windows): `data/` (the database and the server's
-pre-migration copies), `tls/` (the HTTPS certificate; excluded from Time
-Machine), `logs/` and `settings.json`. Uninstalling leaves it in place.
+`%LOCALAPPDATA%\BeerMockJudge` (Windows). Uninstalling leaves it in place.
+
+- `data/`: the database and the server's pre-migration copies, and
+  `data/sqlite-tmp/`, where the server's SQLite puts its temporary files on
+  macOS (`SQLITE_TMPDIR`; a VACUUM's copy of the whole database among them,
+  which would otherwise go to the shared `/var/tmp`). Windows' SQLite ignores
+  that variable and uses the account's temp folder (`%TEMP%`).
+- `tls/`: the HTTPS certificate and its private key.
+- `Network/`: Chromium's network files, among them `Cookies` with the session
+  cookie in plain text (cookie encryption is off).
+- `logs/`: the server's output and the app's own events, with the home folder
+  written as `~`. It can still hold member data, so the dialogs that ask for
+  it say to check it before sending it.
+- `settings.json`.
+
+On macOS the app excludes `tls/` and `Network/` from Time Machine at every
+launch, making each first. Other backup tools can still copy them.

@@ -171,8 +171,17 @@ never come from files. Every other variable still reaches Node, Next and Prisma
 in the same process: `NODE_OPTIONS` can preload code before the entry runs, and
 `DEBUG`, `NEXT_*` and `PRISMA_*` change how they behave. So start it with a
 minimal environment: these variables plus what the platform needs (`PATH`,
-`HOME` or `USERPROFILE`, and `SystemRoot` on Windows). The desktop app (#61)
-does.
+`HOME` or `USERPROFILE`, and `SystemRoot` on Windows), and `SQLITE_TMPDIR`. The
+desktop app (#61) does.
+
+`SQLITE_TMPDIR` names the folder where SQLite (Prisma's engine) puts its
+temporary files on macOS and Linux, a `VACUUM`'s copy of the whole database
+among them; without it they go to `TMPDIR`, then the shared `/var/tmp`. Point
+it at a folder of your own, owner-only (`0700`), next to the database, and make
+it before every start: SQLite skips a folder that is missing or that it can't
+write, and falls back without a word. Don't set `TMPDIR` for this: Node's
+`os.tmpdir()` follows it. Windows' SQLite ignores both and uses the account's
+temp folder (`TMP`, else `TEMP`). The desktop app uses `data/sqlite-tmp`.
 
 - `DATABASE_URL` (required) is `file:` plus the native absolute path, e.g.
   `file:/Users/me/beer-mock-judge.db` or, on Windows, `file:C:\Users\me\beer-mock-judge.db`.
