@@ -32,7 +32,7 @@ function isLoopbackOctet(first: number): boolean {
 }
 
 /**
- * Whether a URL's host is this computer: read from the parsed `URL.hostname`,
+ * Whether a URL's host is a loopback address: read from the parsed `URL.hostname`,
  * never from the URL's text, which can spell one address many ways. The URL
  * parser already turns `127.1`, `0x7f000001`, `2130706433`, `0177.0.0.1` and
  * `127.0.0.1.` into `127.0.0.1` and `0` into `0.0.0.0`, but keeps
@@ -43,7 +43,9 @@ function isLoopbackOctet(first: number): boolean {
  * - IPv6 `::1` and `::`, and an IPv4 address of those two ranges inside an
  *   IPv6 one: mapped (`::ffff:7f00:1`), compatible (`::7f00:1`) or
  *   translated (`::ffff:0:7f00:1`).
- * A name that resolves to loopback through DNS or a hosts file can't be seen here.
+ * Not seen here, though they reach this computer too: a name that resolves
+ * to loopback through DNS or a hosts file, and this computer's own LAN and
+ * link-local addresses (`192.168.0.5`, `fe80::…`).
  */
 export function isLoopbackHost(hostname: string): boolean {
   const name = hostname.toLowerCase().replace(/\.+$/, "");
@@ -63,14 +65,16 @@ export function isLoopbackHost(hostname: string): boolean {
  * - `allow` only for the current server's `local` origin, compared exactly
  *   (scheme, host and port: `http://localhost:<local>` or another port is a
  *   different origin), and never with user info in the URL;
- * - `deny` for any other URL on this computer (`isLoopbackHost`: another
- *   port, another spelling of loopback, the LAN port over https), whether a
- *   server is ready or not: another local program can listen there, and
- *   neither the window (whose cookies go to every port of the host) nor the
- *   system browser should hand it a page's address, which can hold an invite
- *   code (`/join/<code>`);
+ * - `deny` for any other loopback URL (`isLoopbackHost`: another port,
+ *   another spelling of loopback, the LAN port over https on loopback),
+ *   whether a server is ready or not: another local program can listen
+ *   there, and neither the window (whose cookies go to every port of the
+ *   host) nor the system browser should hand it a page's address, which can
+ *   hold an invite code (`/join/<code>`);
  * - `external` for any other `http:` or `https:` URL without user info,
- *   which opens in the system browser;
+ *   which opens in the system browser: this computer's own LAN or link-local
+ *   address on another port too, and a name that resolves to loopback
+ *   through DNS or a hosts file, which `isLoopbackHost` can't see;
  * - `deny` for everything else (`file:`, `javascript:`, `data:`, custom
  *   schemes, URLs that don't parse), and for the local origin too while no
  *   server is ready (`allowedOrigin` null).

@@ -19,7 +19,10 @@ describe("navigationDecision", () => {
     for (const url of [
       "https://www.bjcp.org/style/2021/",
       "http://example.com:53412/",
+      // This computer's own LAN or link-local address on another port is not loopback.
       "https://192.168.0.10:23456/join/ABCD",
+      "http://169.254.10.20:53413/",
+      "http://[fe80::1]:53413/",
       "http://[2001:db8::1]/",
       "http://[::ffff:c0a8:1]/",
       "http://127.0.0.1.example.com/",
@@ -31,9 +34,10 @@ describe("navigationDecision", () => {
     }
   });
 
-  // Another local program can listen on any other port of this computer, and a page's address
-  // can hold an invite code (/join/<code>): neither the window nor the system browser goes there.
-  it("denies every other address of this computer, in every spelling, whether a server is ready or not", () => {
+  // Another local program can listen on any other loopback port, and a page's address can hold
+  // an invite code (/join/<code>): neither the window nor the system browser goes there. This
+  // computer's own LAN and link-local addresses are not loopback: those go external (below).
+  it("denies every other loopback address, in every spelling, whether a server is ready or not", () => {
     for (const url of [
       "http://127.0.0.1:53413/join/ABCD",
       "http://127.0.0.1/",

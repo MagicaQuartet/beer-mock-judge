@@ -45,8 +45,10 @@ Kept in `~/Library/Application Support/BeerMockJudge` (macOS) or
 - `data/`: the database and the server's pre-migration copies, and
   `data/sqlite-tmp/`, where the server's SQLite puts its temporary files on
   macOS (`SQLITE_TMPDIR`; a VACUUM's copy of the whole database among them,
-  which would otherwise go to the shared `/var/tmp`). Windows' SQLite ignores
-  that variable and uses the account's temp folder (`%TEMP%`).
+  which would otherwise go to the shared `/var/tmp`) while that folder
+  exists. The app makes it again at every start; removed while the app runs,
+  the next copy goes to `/var/tmp`. Windows' SQLite ignores that variable and
+  uses the account's temp folder (`%TEMP%`).
 - `tls/`: the HTTPS certificate and its private key.
 - `Network/`: Chromium's network files, among them `Cookies` with the session
   cookie in plain text (cookie encryption is off).

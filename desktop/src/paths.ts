@@ -12,10 +12,12 @@ export type AppPaths = {
   /**
    * `SQLITE_TMPDIR`, inside `data/`: where the server's SQLite (macOS, Linux)
    * puts its temporary files, a VACUUM's copy of the whole database among
-   * them, instead of the shared `/var/tmp`. SQLite skips a folder that is
-   * missing or that it can't write, without a word, so it is made before
-   * every fork (`prepareFolders`). Windows' SQLite ignores the variable and
-   * uses the account's temp folder.
+   * them, instead of the shared `/var/tmp`, while the folder exists. SQLite
+   * checks it at each temporary file and skips one that is missing or that it
+   * can't write, without a word, so a folder removed while the server runs
+   * sends the next copy to `/var/tmp`; it is made again before every fork,
+   * that is at every start (`prepareFolders`). Windows' SQLite ignores the
+   * variable and uses the account's temp folder.
    */
   sqliteTemp: string;
   /** `BJCP_TLS_DIR`: the certificate and its private key. Excluded from Time Machine. */
@@ -71,11 +73,17 @@ export type FolderFs = {
  *   when that folder exists as the process starts: with `tls/` missing, the
  *   entry could make it but write nothing in it (ERR_ACCESS_DENIED, exit 24;
  *   Node 22.24.0, run).
- * - SQLite uses `SQLITE_TMPDIR` only if it exists and it can write there;
- *   otherwise it falls back to the shared `/var/tmp` without a word (SQLite
- *   3.46.0 `unixTempFileDir`), so `sqliteTemp` is made here too.
- * A link in a folder's place is left alone (not chmod-ed through): the entry
- * refuses it. Windows ignores the modes.
+ * - SQLite uses `SQLITE_TMPDIR` only while it exists and it can write there,
+ *   checked at each temporary file; otherwise it falls back to the shared
+ *   `/var/tmp` without a word (SQLite 3.46.0 `unixTempFileDir`), so
+ *   `sqliteTemp` is made here too, and made again at the next start if it
+ *   was removed.
+ * A link in a folder's place is never chmod-ed through, and is refused only
+ * at `tls/`: the entry stops there with exit 24 (`ensureCertificate`). At
+ * `data/` and `data/sqlite-tmp` it is followed, by SQLite and by the entry,
+ * whose database checks look at where SQLite opened the file
+ * (`openedDatabaseProblem`), not at the link; at userData and `logs/`,
+ * Chromium and the log follow it. Windows ignores the modes.
  */
 export function prepareFolders(paths: AppPaths, fs: FolderFs, platform: NodeJS.Platform): void {
   for (const folder of [paths.userData, paths.logs, paths.data, paths.sqliteTemp, paths.tls]) {
