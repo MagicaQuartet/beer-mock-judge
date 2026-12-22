@@ -171,8 +171,28 @@ describe("homeRedactor", () => {
       expect(redact('{"home":"/Users/ann","log":"/Users/ann/logs"}')).toBe('{"home":"~","log":"~/logs"}');
       expect(redact("(/Users/ann) [/Users/ann]: /Users/ann; /Users/ann\n")).toBe("(~) [~]: ~; ~\n");
       expect(redact("//Users//ann/x")).toBe("~/x");
+      // A Korean particle right after the path (src/lib/standalone/tls.ts), and a sentence's full stop.
+      expect(redact("BJCP_TLS_DIR 위의 폴더 /Users/ann은(는) 그룹이나 다른 사용자도 쓸 수 있습니다(sticky 비트 없이).")).toBe(
+        "BJCP_TLS_DIR 위의 폴더 ~은(는) 그룹이나 다른 사용자도 쓸 수 있습니다(sticky 비트 없이).",
+      );
+      expect(redact("BJCP_TLS_DIR 위의 /Users/ann은(는) 다른 사용자의 폴더나 링크라")).toBe("BJCP_TLS_DIR 위의 ~은(는) 다른 사용자의 폴더나 링크라");
+      expect(redact("/Users/ann에 있는 /Users/ann의 폴더")).toBe("~에 있는 ~의 폴더");
+      expect(redact("/Users/ann.")).toBe("~.");
+      expect(redact("홈 폴더는 /Users/ann. 다음 줄\n/Users/ann...\n(/Users/ann.)")).toBe("홈 폴더는 ~. 다음 줄\n~...\n(~.)");
       // Another folder that starts with the same name, or with the same letters in another case, stays.
-      for (const other of ["/Users/anna/x", "/Users/ann.bak/x", "/Users/ann-2", "/Users/ANN/x", "/users/ann/x", "\\Users\\ann\\x", "/Users/an/x", "Users/annx"]) {
+      for (const other of [
+        "/Users/anna/x",
+        "/Users/ann.bak/x",
+        "/Users/ann.bak",
+        "/Users/ann.x.",
+        "/Users/ann-2",
+        "/Users/ANN/x",
+        "/users/ann/x",
+        "\\Users\\ann\\x",
+        "/Users/an/x",
+        "Users/annx",
+        "/Users/anna은(는)",
+      ]) {
         expect(redact(other), other).toBe(other);
       }
       expect(redact("/Users/anna/x /Users/ann/y")).toBe("/Users/anna/x ~/y");
@@ -187,15 +207,17 @@ describe("homeRedactor", () => {
     expect(redact("C:/Users/Ann/x and C:\\Users/ann")).toBe("~/x and ~");
     expect(redact('{"file":"C:\\\\Users\\\\Ann\\\\AppData\\\\x.db"}')).toBe('{"file":"~\\\\AppData\\\\x.db"}');
     expect(redact("file:C:\\Users\\Ann\\x.db; C:\\Users\\Ann\\y")).toBe("file:~\\x.db; ~\\y");
-    for (const other of ["C:\\Users\\Anna\\x", "C:\\Users\\Ann.old", "D:\\Users\\Ann\\x", "C:\\Users\\An"]) {
+    expect(redact("BJCP_TLS_DIR 위의 C:\\Users\\ann은(는) 다른 사용자의 폴더나 링크라 C:\\Users\\Ann.")).toBe("BJCP_TLS_DIR 위의 ~은(는) 다른 사용자의 폴더나 링크라 ~.");
+    for (const other of ["C:\\Users\\Anna\\x", "C:\\Users\\Ann.old", "D:\\Users\\Ann\\x", "C:\\Users\\An", "C:\\Users\\Anna은(는)"]) {
       expect(redact(other), other).toBe(other);
     }
     expect(homeRedactor("C:\\Users\\김\\", "win32")("C:\\Users\\김\\AppData")).toBe("~\\AppData");
     expect(homeRedactor("\\\\server\\homes\\ann", "win32")("\\\\SERVER\\homes\\ann\\x")).toBe("~\\x");
   });
 
+  // A root has no name to end a match: "undefined" is what a guard-less redactor would look for.
   it("changes nothing for an empty, root or relative home folder", () => {
-    const line = "/ C:\\ /Users/ann/x \\\\server\\share\\x ann";
+    const line = "/ C:\\ /Users/ann/x \\\\server\\share\\x ann TypeError: Cannot read properties of undefined (reading 'x') null";
     for (const [home, platform] of [
       ["", "darwin"],
       ["/", "darwin"],
@@ -210,6 +232,24 @@ describe("homeRedactor", () => {
       ["Users\\ann", "win32"],
     ] as const) {
       expect(homeRedactor(home, platform)(line), `${platform} ${home}`).toBe(line);
+    }
+  });
+
+  // Every start inside a long run of separators used to read the rest of the run again: O(n²), on
+  // the main thread (100,000 `/` took 15 s on Node 22.24.0, PR #119). Linear now: a few ms.
+  it("takes time linear in the line, even on long runs of separators or dots", () => {
+    for (const [home, platform, line] of [
+      ["/Users/ann", "darwin", `${"/".repeat(100_000)}ann`],
+      ["/Users/ann", "linux", `/Users${"/".repeat(100_000)}x ann`],
+      ["\\\\server\\homes\\ann", "win32", `${"\\".repeat(100_000)}ann`],
+      ["\\\\server\\homes\\ann", "win32", `${"/\\".repeat(50_000)}homes ann`],
+      ["C:\\Users\\Ann", "win32", `C:${"\\".repeat(100_000)}ann`],
+      ["/Users/ann", "darwin", `/Users/ann${".".repeat(100_000)}x`],
+    ] as const) {
+      const started = performance.now();
+      const out = homeRedactor(home, platform)(line);
+      expect(performance.now() - started, `${platform} ${home}`).toBeLessThan(1000);
+      expect(out).toBe(line);
     }
   });
 });

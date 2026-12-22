@@ -58,6 +58,13 @@ export function createRotatingLog(
 /** What may follow a folder's name in a log line without continuing the name: white space, quotes, closing brackets and the punctuation a message puts after a path. */
 const AFTER_NAME = " \t\r\n\"'`)]}>,;:|";
 
+/**
+ * Hangul (syllables, jamo and compatibility jamo): a Korean message puts its
+ * particle right after a path (`${folder}은(는)`, src/lib/standalone/tls.ts),
+ * so a name followed by one ends there.
+ */
+const HANGUL = /^[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3]$/;
+
 /** A part of the home folder's path: a name, or a run of separators. */
 type HomePart = { name: string } | { separators: true };
 
@@ -66,12 +73,18 @@ type HomePart = { name: string } | { separators: true };
  * log a user is asked to send doesn't carry their account name in every path
  * (`/Users/ann/Library/…` becomes `~/Library/…`). It matches the home folder
  * only where its last name ends: followed by a separator, the end of the
- * text or `AFTER_NAME` (`/Users/ann` never touches `/Users/anna`). On Windows
- * the match ignores letter case, and any run of `\` and `/` stands for one
- * separator, so a JSON-escaped path (`C:\\Users\\ann`) matches too; on macOS
- * and Linux only `/` separates. A home folder that is empty, a root (`/`,
- * `C:\`) or not absolute changes nothing. No regular expression is built from
- * the path.
+ * text, `AFTER_NAME`, Hangul (a particle: `/Users/ann은(는)`), or dots that
+ * end a sentence (followed by the end, white space or `AFTER_NAME`:
+ * `/Users/ann.`), so `/Users/ann` never touches `/Users/anna` or
+ * `/Users/ann.bak`. On Windows the match ignores letter case, and any run of
+ * `\` and `/` stands for one separator, so a JSON-escaped path
+ * (`C:\\Users\\ann`) matches too; on macOS and Linux only `/` separates. A
+ * home folder that is empty, a root (`/`, `C:\`, a UNC share) or not absolute
+ * changes nothing. No regular expression is built from the path.
+ *
+ * Linear in the line's length: a match that fails after reading a run of
+ * separators fails from every start inside that run too (the run is read
+ * whole either way), so the scan resumes after it.
  */
 export function homeRedactor(home: string, platform: NodeJS.Platform): (text: string) => string {
   const windows = platform === "win32";
@@ -92,9 +105,21 @@ export function homeRedactor(home: string, platform: NodeJS.Platform): (text: st
   const names = parts.flatMap((part) => ("name" in part ? [part.name] : []));
   const absolute = windows
     ? (/^[A-Za-z]:[\\/]/.test(home) && names.length >= 2) || (/^[\\/]{2}[^\\/]/.test(home) && names.length >= 3)
-    : home.startsWith("/") && names.length >= 1;
-  if (!absolute) return (text) => text;
-  const lastName = windows ? names[names.length - 1].toUpperCase() : names[names.length - 1];
+    : home.startsWith("/");
+  // A root has no name, and a match of it would read nothing (and never end).
+  const homeName = names.at(-1);
+  if (!absolute || homeName === undefined) return (text) => text;
+  const lastName = windows ? homeName.toUpperCase() : homeName;
+  const startsWithSeparators = "separators" in parts[0];
+
+  /** Whether the home folder's last name ends at `at`. */
+  const endsName = (text: string, at: number): boolean => {
+    if (at === text.length || isSeparator(text[at]) || AFTER_NAME.includes(text[at]) || HANGUL.test(text[at])) return true;
+    if (text[at] !== ".") return false;
+    let after = at;
+    while (text[after] === ".") after++;
+    return after === text.length || AFTER_NAME.includes(text[after]);
+  };
 
   /** Where a match of the home folder starting at `start` ends, or -1. */
   const matchAt = (text: string, start: number): number => {
@@ -110,7 +135,7 @@ export function homeRedactor(home: string, platform: NodeJS.Platform): (text: st
         at += part.name.length;
       }
     }
-    return at === text.length || isSeparator(text[at]) || AFTER_NAME.includes(text[at]) ? at : -1;
+    return endsName(text, at) ? at : -1;
   };
 
   return (text) => {
@@ -121,7 +146,11 @@ export function homeRedactor(home: string, platform: NodeJS.Platform): (text: st
     while (at < text.length) {
       const end = matchAt(text, at);
       if (end === -1) {
-        at++;
+        if (startsWithSeparators && isSeparator(text[at])) {
+          while (at < text.length && isSeparator(text[at])) at++;
+        } else {
+          at++;
+        }
         continue;
       }
       out += `${text.slice(copied, at)}~`;
