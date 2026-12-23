@@ -115,7 +115,7 @@ Light tier: on
 
 ## Knowledge budgets
 
-Word budgets for the knowledge stores (#114): this file 1,500; `findings/index.md` 800; each file under `findings/`, `knowledge/invariants/`, `knowledge/gotchas/` and `knowledge/domain/` 2,500; `knowledge/decisions.md` 3,000; `knowledge/team-learnings.md` 1,500; `knowledge/decisions-archive.md` none. A store that can't meet its budget is listed here:
+Overrides of the pm-loop default word budgets (`commands/pm-loop.md`, Knowledge §5), each set at the store's curated size and measured with `wc -w` (#114):
 
-- `.claude/pm/profile.md`: 1,750 — the risk classes' paths and keywords (about 600 words) and the agent-safety rules are operational and can't be shortened without changing routing or safety, and this section adds about 150.
-- `.claude/pm/knowledge/decisions.md`: 5,450 — 60 active decisions, each condensed to its rule, its reason and the options it rejected; the full records are in `decisions-archive.md`.
+- `.claude/pm/profile.md`: 1,759 — the risk classes (356 words) and the agent-safety rules (223) are routing and safety rules that can't be shortened without changing either.
+- `.claude/pm/knowledge/decisions.md`: 5,946 — 60 active decisions, each keeping its rule, reason, rejected options, accepted risks, open legal-check items and duties; the full records are in `decisions-archive.md`.
