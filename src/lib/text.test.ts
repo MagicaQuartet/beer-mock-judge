@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { cleanUserText, codePointLength, hasVisibleText } from "./text";
 
 // Characters are built with String.fromCodePoint so the test source has no
-// invisible literals (see .claude/pm/knowledge/gotchas/tooling.md).
+// invisible literals (.claude/pm/knowledge/gotchas/tooling/agent-shell.md).
 const cp = (...points: number[]) => String.fromCodePoint(...points);
 
 describe("cleanUserText", () => {

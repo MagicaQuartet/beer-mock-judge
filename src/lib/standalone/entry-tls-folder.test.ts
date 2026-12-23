@@ -125,8 +125,8 @@ describe("runServerEntry", () => {
     }
 
     // Another spelling of the same folder: the file system opens it as the bundle, but its
-    // path text differs, also after realpath (gotchas/tooling.md). Each runs where the file
-    // system has that spelling.
+    // path text differs, also after realpath (gotchas/tooling/filesystem.md). Each runs
+    // where the file system has that spelling.
     const upperLast = (dir: string) => path.join(path.dirname(dir), path.basename(dir).toUpperCase());
     const probe = tempDir("beer-mock-judge-case-");
     const CASE_INSENSITIVE = existsSync(upperLast(probe));

@@ -53,8 +53,8 @@
 // <profile>\AppData\Local\Programs\beer-mock-judge-desktop, where the
 // per-user installer puts it, copied through Node's JS walk (Node 22.24.0's
 // native folder copy writes a non-ASCII destination to a mis-encoded sibling
-// on Windows: gotchas/tooling.md) and checked before any launch. Give a --dir
-// inside it too, so the log lies under the home folder.
+// on Windows: gotchas/tooling/windows-and-binaries.md) and checked before any
+// launch. Give a --dir inside it too, so the log lies under the home folder.
 //
 // --lang <code>: launches with Chromium's --lang=<code>, whose locale picks
 // the spellcheck dictionary a session queues (Windows downloads a missing one).

@@ -184,9 +184,9 @@ export type WriteBackupHooks = { afterReserve?(): void };
  *   its output by path and follows links: gotchas/sqlite.md), and the copy
  *   keeps the reserved file's mode. An existing file, the live database
  *   itself included, fails with EEXIST and is never written. So does a
- *   symlink at `target`, dangling or not (gotchas/tooling.md). A symlinked
- *   folder above `target` is followed, so the caller checks the real folder
- *   first (`backupTargetRefusal`);
+ *   symlink at `target`, dangling or not (gotchas/tooling/filesystem.md). A
+ *   symlinked folder above `target` is followed, so the caller checks the
+ *   real folder first (`backupTargetRefusal`);
  * - from a read-only connection, so the database isn't touched.
  * Once the copy is written, `target` must still be the reserved file (by
  * `lstat`'s device and inode), or it fails with `BACKUP_TARGET_CHANGED`. On

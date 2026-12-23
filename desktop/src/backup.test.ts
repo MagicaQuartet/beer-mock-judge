@@ -65,9 +65,9 @@ describe("writeBackup", () => {
     expect(readFileSync(database).equals(before)).toBe(true);
   });
 
-  // O_CREAT|O_EXCL ("wx") refuses a link at the final part of the path, whether or not its
-  // target exists, and never writes the target (gotchas/tooling.md). A link above it is followed,
-  // which is why the menu checks the real folder first (backupTargetRefusal).
+  // O_CREAT|O_EXCL ("wx") refuses a link at the final part of the path, whether or not its target
+  // exists, and never writes the target (gotchas/tooling/filesystem.md). A link above it is
+  // followed, which is why the menu checks the real folder first (backupTargetRefusal).
   it.skipIf(process.platform === "win32")("refuses a symlink at the target, dangling or not, and never writes the link's target", async () => {
     const victim = path.join(dir, "victim.txt");
     writeFileSync(victim, "someone's file");
