@@ -122,9 +122,9 @@ describe("deleteUserAccount", () => {
     // bound's real guard is the transaction itself: it runs with
     // DELETION_TX_OPTIONS' 30 s timeout (pinned by the test above), and a
     // deletion that outgrew it would run again without overwriting (#93), so it
-    // must come back "overwritten". The measured times are in decisions.md
-    // ("Per-user archive row bound", and 2026-12-22 for the byte bound);
-    // BJCP_MEASURE_DELETION=1 logs them, on an idle machine.
+    // must come back "overwritten". The measured times are in
+    // decisions-archive.md ("Per-user archive row bound", and 2026-12-22 for
+    // the byte bound); BJCP_MEASURE_DELETION=1 logs them, on an idle machine.
     const started = performance.now();
     expect(await deleteUserAccount(db, me.id)).toBe("overwritten");
     if (process.env.BJCP_MEASURE_DELETION) console.log(`deleteUserAccount at every bound: ${Math.round(performance.now() - started)} ms`);
