@@ -1,10 +1,10 @@
 // Where a backup may go (#111): the protected folders per OS, the refusal and
-// its copy, the cloud-sync check, its confirmation and the done message.
+// its copy, the cloud-sync check, its refusal (D1') and the done message.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { backupDoneDetail, CLOUD_PROCEED, cloudSyncConfirm } from "./backup";
+import { backupDoneDetail, cloudSyncRefusal } from "./backup";
 import { BACKUP_TARGET_REFUSED, backupTargetRefusal, backupTargets, cloudSyncFor, cloudSyncService, installFolder, type InstallLayout, protectedFolders, runningLayout } from "./backup-target";
 import { type IdentityFs, insideByText, nodeIdentityFs } from "./folder-check";
 
@@ -228,29 +228,31 @@ describe("cloudSyncService", () => {
   });
 });
 
-describe("cloudSyncConfirm", () => {
-  it("asks before anything is written, says to save elsewhere since members are told their data stays here, and defaults to cancel", () => {
-    expect(cloudSyncConfirm("OneDrive")).toEqual({
+describe("cloudSyncRefusal", () => {
+  // D1' (2026-12-23): refused, not asked. One button, so no answer writes; it says why and where instead.
+  it("refuses before anything is written, says why in plain words and where to save instead, with no way to save there anyway", () => {
+    const refusal = cloudSyncRefusal("OneDrive");
+    expect(refusal).toEqual({
       type: "warning",
-      message: "고른 폴더가 OneDrive 동기화 폴더로 보입니다.",
+      message: "고른 폴더가 OneDrive 동기화 폴더로 보여 백업 파일을 저장하지 않았습니다.",
       detail:
-        "백업 파일에는 모든 회원의 계정(비밀번호 해시 포함)과 심사 기록이 들어 있습니다. 이 폴더에 저장하면 이 파일이 이 컴퓨터를 떠나 OneDrive에 올라갑니다. " +
-        "회원에게는 정보가 이 컴퓨터에 저장된다고 안내되어 있으니 동기화되지 않는 폴더(예: 다운로드 폴더)에 저장하세요.",
-      buttons: ["취소", "그래도 저장"],
-      defaultId: 0,
-      cancelId: 0,
+        "백업 파일에는 모든 회원의 계정(비밀번호 해시 포함)과 심사 기록이 들어 있습니다. 이 폴더에 저장하면 이 파일이 OneDrive에 올라가, 회원 정보를 그 클라우드 서비스(서버가 외국에 있을 수 있습니다)에 맡기게 됩니다. " +
+        "회원에게는 앱이 회원 정보를 클라우드 서비스에 맡기지 않는다고 안내되어 있어(개인정보 처리방침 3항과 4항) 앱은 동기화되는 폴더에 백업하지 않습니다. " +
+        "동기화되지 않는 폴더(예: 다운로드 폴더)나 외장 드라이브를 골라 다시 백업해 주세요.",
+      buttons: ["확인"],
     });
-    // Only the second button writes; the default and Esc answer is the first.
-    expect(CLOUD_PROCEED).toBe(1);
+    // The confirmation it replaces offered "그래도 저장"; nothing here may offer to save anyway.
+    expect(JSON.stringify(refusal)).not.toMatch(/그래도|저장할까요|계속/);
   });
 });
 
 describe("backupDoneDetail", () => {
+  // A folder refused before the stop can only look synced here if it changed while the server stopped.
   it("for a synced folder: every member's data, leaving this computer for the service, to move it, and to remove what was uploaded", () => {
     expect(backupDoneDetail("OneDrive")).toBe(
       [
         "저장한 폴더가 OneDrive 동기화 폴더로 보입니다. 백업 파일에는 모든 회원의 계정(비밀번호 해시 포함)과 심사 기록이 들어 있습니다. 이 파일도 이 컴퓨터를 떠나 OneDrive에 올라갑니다.",
-        "회원에게는 정보가 이 컴퓨터에 저장된다고 안내되어 있으니 바로 동기화되지 않는 폴더(예: 다운로드 폴더)로 옮기세요. " +
+        "회원에게는 앱이 회원 정보를 클라우드 서비스에 맡기지 않는다고 안내되어 있어(개인정보 처리방침 3항과 4항) 바로 동기화되지 않는 폴더(예: 다운로드 폴더)나 외장 드라이브로 옮기세요. " +
           "옮긴 뒤에는 OneDrive의 휴지통과 이전 버전에 남은 사본도 지우세요. 지울 수 없는 사본은 OneDrive의 보관 기간 동안 남습니다.",
         "다른 사람에게 주지 말고 안전한 곳에 보관하세요. 이 파일은 맥주 모의 심사가 관리하거나 삭제하지 않으며, 필요 없어지면 직접 삭제해야 합니다.",
       ].join("\n\n"),
@@ -259,12 +261,15 @@ describe("backupDoneDetail", () => {
     expect(backupDoneDetail("OneDrive")).not.toMatch(/원하지 않으면|[0-9]+일/);
   });
 
-  it("otherwise never says the copy stays on this computer: a synced folder takes it along", () => {
+  it("otherwise never says the copy stays on this computer: a synced folder the app can't see takes it along, with the same steps", () => {
     const detail = backupDoneDetail(null);
     expect(detail).toBe(
-      "백업 파일에는 모든 회원의 계정(비밀번호 해시 포함)과 심사 기록이 들어 있습니다. " +
-        "다른 사람에게 주지 말고 안전한 곳에 보관하세요. 이 파일은 맥주 모의 심사가 관리하거나 삭제하지 않으며, 필요 없어지면 직접 삭제해야 합니다. " +
-        "저장한 폴더가 iCloud나 OneDrive 같은 클라우드와 동기화된다면 이 파일도 그 클라우드에 올라갑니다.",
+      [
+        "백업 파일에는 모든 회원의 계정(비밀번호 해시 포함)과 심사 기록이 들어 있습니다. " +
+          "다른 사람에게 주지 말고 안전한 곳에 보관하세요. 이 파일은 맥주 모의 심사가 관리하거나 삭제하지 않으며, 필요 없어지면 직접 삭제해야 합니다.",
+        "저장한 폴더가 iCloud나 OneDrive 같은 클라우드와 동기화된다면(macOS의 데스크톱과 문서 폴더를 iCloud에 동기화하는 경우 등, 앱이 알아보지 못하는 동기화) 이 파일도 그 클라우드에 올라갑니다. " +
+          "그렇다면 회원에게는 앱이 회원 정보를 클라우드 서비스에 맡기지 않는다고 안내되어 있어(개인정보 처리방침 3항과 4항) 바로 동기화되지 않는 폴더(예: 다운로드 폴더)나 외장 드라이브로 옮기고, 그 클라우드 서비스의 휴지통과 이전 버전에 남은 사본도 지우세요.",
+      ].join("\n\n"),
     );
     expect(detail).not.toMatch(/이 컴퓨터에(만)? (남|있)/);
   });

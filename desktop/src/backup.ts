@@ -39,58 +39,64 @@ const BACKUP_CONTENTS = "백업 파일에는 모든 회원의 계정(비밀번�
 const BACKUP_KEEPING = "다른 사람에게 주지 말고 안전한 곳에 보관하세요. 이 파일은 맥주 모의 심사가 관리하거나 삭제하지 않으며, 필요 없어지면 직접 삭제해야 합니다.";
 
 /**
- * Why a synced folder is the wrong place: /privacy §8 tells members their
- * data is stored in this computer's database. §3 ("백업 파일") and §4 also
- * tell them that a backup saved in a synced folder goes to that service, so
- * saving there anyway is disclosed, not forbidden (decision 2026-12-22, #113
- * D1), but it still takes every member's data off this computer. Never "이
- * 컴퓨터에만": /privacy no longer says "only".
+ * Why the app never writes a backup into a synced folder (decision D1',
+ * 2026-12-23, superseding #113's D1): the file would go to the cloud service,
+ * which puts every member's data with that service (처리위탁) and, for one
+ * abroad, moves it out of the country (PIPA Art. 28-8(1) counts keeping it
+ * abroad as a transfer). No basis for that is settled, and /privacy §3
+ * ("백업 파일") and §4 tell members the app doesn't do it, so it refuses,
+ * fail closed, until the human's legal check says otherwise.
  */
-const STAYS_HERE_PROMISE = "회원에게는 정보가 이 컴퓨터에 저장된다고 안내되어 있으니";
+const NOT_WITH_A_CLOUD = "회원에게는 앱이 회원 정보를 클라우드 서비스에 맡기지 않는다고 안내되어 있어(개인정보 처리방침 3항과 4항)";
 
-/** The answer to `cloudSyncConfirm` that writes the backup anyway; any other answer cancels. */
-export const CLOUD_PROCEED = 1;
+/** Where the refusal and the done message point instead: Downloads, which iCloud's Desktop & Documents and OneDrive's folder backup don't sync. */
+const SAVE_ELSEWHERE = "동기화되지 않는 폴더(예: 다운로드 폴더)나 외장 드라이브";
 
 /**
- * Asked before anything is written (and before the server stops) when the
- * chosen folder looks synced (`cloudSyncFor`, backup-target.ts): the copy
- * would leave this computer. Cancel is the default and the Esc answer.
+ * Shown, instead of writing anything (and before the server stops), when the
+ * chosen folder looks synced (`cloudSyncFor`, backup-target.ts). One button:
+ * there is no way to save there anyway (D1'). It says what the file holds,
+ * where it would go, why the app won't, and where to save instead.
  */
-export function cloudSyncConfirm(service: string): {
+export function cloudSyncRefusal(service: string): {
   type: "warning";
   message: string;
   detail: string;
-  buttons: [string, string];
-  defaultId: 0;
-  cancelId: 0;
+  buttons: ["확인"];
 } {
   return {
     type: "warning",
-    message: `고른 폴더가 ${service} 동기화 폴더로 보입니다.`,
-    detail: `${BACKUP_CONTENTS} 이 폴더에 저장하면 이 파일이 이 컴퓨터를 떠나 ${service}에 올라갑니다. ${STAYS_HERE_PROMISE} 동기화되지 않는 폴더(예: 다운로드 폴더)에 저장하세요.`,
-    buttons: ["취소", "그래도 저장"],
-    defaultId: 0,
-    cancelId: 0,
+    message: `고른 폴더가 ${service} 동기화 폴더로 보여 백업 파일을 저장하지 않았습니다.`,
+    detail:
+      `${BACKUP_CONTENTS} 이 폴더에 저장하면 이 파일이 ${service}에 올라가, 회원 정보를 그 클라우드 서비스(서버가 외국에 있을 수 있습니다)에 맡기게 됩니다. ` +
+      `${NOT_WITH_A_CLOUD} 앱은 동기화되는 폴더에 백업하지 않습니다. ${SAVE_ELSEWHERE}를 골라 다시 백업해 주세요.`,
+    buttons: ["확인"],
   };
 }
 
 /**
- * Shown once the copy is written: the file holds every member's data. When
- * the folder looks synced (`cloudSyncService`, backup-target.ts), which the
- * operator was asked about and chose anyway (`cloudSyncConfirm`), the
- * service's name: the text then starts by saying the copy leaves this
- * computer, says to move it out, and how to remove what was uploaded, bounded
- * by the service's own retention. A folder synced with no sign in its path
- * (iCloud's Desktop & Documents) isn't seen, so the text without a service
- * never says the copy stays here; it says a synced folder takes it along.
+ * Shown once the copy is written: the file holds every member's data. The
+ * app refused a folder that looked synced before it stopped the server
+ * (`cloudSyncRefusal`), so a service here means the folder looked synced
+ * only by the time the copy was written (a folder above it swapped for a
+ * link into one while the server stopped): the text then says the copy went
+ * to that service, to move it out at once, and how to remove what was
+ * uploaded, bounded by the service's own retention. A folder synced with no
+ * sign in its path (iCloud's Desktop & Documents) isn't seen, so the text
+ * without a service never says the copy stays here: it says a synced folder
+ * takes it along, and the same steps.
  */
 export function backupDoneDetail(service: string | null): string {
   if (service === null) {
-    return `${BACKUP_CONTENTS} ${BACKUP_KEEPING} 저장한 폴더가 iCloud나 OneDrive 같은 클라우드와 동기화된다면 이 파일도 그 클라우드에 올라갑니다.`;
+    return [
+      `${BACKUP_CONTENTS} ${BACKUP_KEEPING}`,
+      `저장한 폴더가 iCloud나 OneDrive 같은 클라우드와 동기화된다면(macOS의 데스크톱과 문서 폴더를 iCloud에 동기화하는 경우 등, 앱이 알아보지 못하는 동기화) 이 파일도 그 클라우드에 올라갑니다. ` +
+        `그렇다면 ${NOT_WITH_A_CLOUD} 바로 ${SAVE_ELSEWHERE}로 옮기고, 그 클라우드 서비스의 휴지통과 이전 버전에 남은 사본도 지우세요.`,
+    ].join("\n\n");
   }
   return [
     `저장한 폴더가 ${service} 동기화 폴더로 보입니다. ${BACKUP_CONTENTS} 이 파일도 이 컴퓨터를 떠나 ${service}에 올라갑니다.`,
-    `${STAYS_HERE_PROMISE} 바로 동기화되지 않는 폴더(예: 다운로드 폴더)로 옮기세요. 옮긴 뒤에는 ${service}의 휴지통과 이전 버전에 남은 사본도 지우세요. 지울 수 없는 사본은 ${service}의 보관 기간 동안 남습니다.`,
+    `${NOT_WITH_A_CLOUD} 바로 ${SAVE_ELSEWHERE}로 옮기세요. 옮긴 뒤에는 ${service}의 휴지통과 이전 버전에 남은 사본도 지우세요. 지울 수 없는 사본은 ${service}의 보관 기간 동안 남습니다.`,
     BACKUP_KEEPING,
   ].join("\n\n");
 }

@@ -30,8 +30,7 @@ import {
   backupDoneDetail,
   backupFileName,
   backupRefusal,
-  CLOUD_PROCEED,
-  cloudSyncConfirm,
+  cloudSyncRefusal,
   journalFiles,
   removeBackupWork,
   writeBackup,
@@ -377,10 +376,13 @@ async function backupOnce(): Promise<void> {
     await messageBox({ type: "warning", title: APP_NAME, message: refusal.message, detail: refusal.detail, buttons: ["확인"] });
     return;
   }
-  // Before anything is written or stopped: a synced folder would upload every
-  // member's data, which /privacy says stays on this computer (#111).
+  // Before anything is written or stopped: a synced folder would put every
+  // member's data with that cloud service, which the app refuses (D1').
   const service = cloudSyncFor(target, nodeIdentityFs);
-  if (service !== null && (await messageBox({ title: APP_NAME, ...cloudSyncConfirm(service) })) !== CLOUD_PROCEED) return;
+  if (service !== null) {
+    await messageBox({ title: APP_NAME, ...cloudSyncRefusal(service) });
+    return;
+  }
   // Before stopping; writeBackup's O_EXCL refuses it again in any case.
   if (existsSync(target)) {
     await messageBox({ type: "warning", title: APP_NAME, message: BACKUP_EXISTS, buttons: ["확인"] });
