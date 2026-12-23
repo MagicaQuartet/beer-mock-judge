@@ -100,10 +100,16 @@ describe("exitOutcome", () => {
     const lines = linesOf(24);
     expect(lines).toEqual([
       "아래 서버 메시지가 인증서 폴더(tls)나 그 위 폴더를 가리키면, 그 폴더나 링크의 소유자·권한을 고치거나 메시지가 알려 주는 잠금 파일을 지운 뒤 다시 시도해 주세요.",
-      "메시지가 앱의 서버 파일(public, static 등)에 든 키, 인증서(PEM) 파일이나 링크를 가리키면 설치된 앱 파일이 바뀐 것입니다. 앱을 삭제한 뒤 새로 설치해 주세요(덮어쓰지 마세요).",
+      "메시지가 앱의 서버 파일(public, static 등)에 든 키, 인증서(PEM) 파일이나 링크를 가리키면 설치된 앱 파일이 바뀐 것입니다. 메시지에 나온 서버 폴더(server)를 앱 폴더 밖으로 옮긴 뒤 다시 설치해 주세요. 다시 설치할 때는 앱을 삭제한 뒤 새로 설치하고, 덮어쓰지 마세요.",
       "회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.",
     ]);
     expect(lines.join("\n")).not.toMatch(/폴더를 (지워|삭제)/);
+    // #113: the move comes before the reinstall, as the entry's own step says ("앱이라면 앱 폴더 밖으로
+    // 옮긴 뒤 다시 설치"): exit 25's check finds only data files by name or SQLite header, so a
+    // reinstall first could take a differently named one with it.
+    const served = lines[1];
+    expect(served.indexOf("앱 폴더 밖으로 옮긴 뒤")).toBeGreaterThan(-1);
+    expect(served.indexOf("앱 폴더 밖으로 옮긴 뒤")).toBeLessThan(served.indexOf("앱을 삭제한 뒤"));
   });
 
   // 25's remedy must not delete: reinstalling the app first would delete the files it names (#92,

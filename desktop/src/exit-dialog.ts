@@ -92,9 +92,12 @@ function detail(ctx: ExitContext, ...lines: string[]): string {
  * - 24: the certificate folder (BJCP_TLS_DIR), or a key, PEM file or link in
  *   a folder the server serves without login (`public/`, `.next/static/`,
  *   `static/`). The entry's message names which. The advice is to fix the
- *   folder, or to reinstall the app for its served files: 25's check runs
- *   first, so the bundle holds no data file then. Never deleting the data
- *   folder. Never retried without TLS.
+ *   folder, or, for the served files, to move the server folder out of the
+ *   app folder and then reinstall, as the entry's own step says (#113). 25's
+ *   check runs first, but it finds only files named as a database, journal,
+ *   WAL or backup, and SQLite headers in served folders: a data file under
+ *   another name outside them would go with a reinstall, so the move comes
+ *   first. Never deleting the data folder. Never retried without TLS.
  * - 25: a data file in the app's server files: a file named as a database,
  *   journal, WAL or backup anywhere in the bundle, one starting with a SQLite
  *   header in a served folder, or a bundle folder or file the check can't
@@ -187,7 +190,7 @@ export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
         detail: detail(
           ctx,
           "아래 서버 메시지가 인증서 폴더(tls)나 그 위 폴더를 가리키면, 그 폴더나 링크의 소유자·권한을 고치거나 메시지가 알려 주는 잠금 파일을 지운 뒤 다시 시도해 주세요.",
-          "메시지가 앱의 서버 파일(public, static 등)에 든 키, 인증서(PEM) 파일이나 링크를 가리키면 설치된 앱 파일이 바뀐 것입니다. 앱을 삭제한 뒤 새로 설치해 주세요(덮어쓰지 마세요).",
+          "메시지가 앱의 서버 파일(public, static 등)에 든 키, 인증서(PEM) 파일이나 링크를 가리키면 설치된 앱 파일이 바뀐 것입니다. 메시지에 나온 서버 폴더(server)를 앱 폴더 밖으로 옮긴 뒤 다시 설치해 주세요. 다시 설치할 때는 앱을 삭제한 뒤 새로 설치하고, 덮어쓰지 마세요.",
           DATA_FOLDER_STAYS,
         ),
         restart: true,
