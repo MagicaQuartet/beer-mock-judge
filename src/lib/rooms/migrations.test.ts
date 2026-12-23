@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 // redefine a table later (RedefineTables: CREATE TABLE "new_X", copy, drop,
 // rename), so the LAST definition of the owning TABLE is what counts: a later
 // redefinition that drops or changes the constraint must fail this test
-// (gotchas/testing.md).
+// (gotchas/testing/vitest-and-db.md).
 const migrationsDir = path.resolve(__dirname, "../../../prisma/migrations");
 const allSql = readdirSync(migrationsDir, { withFileTypes: true })
   .filter((d) => d.isDirectory())
@@ -24,7 +24,7 @@ function lastTableDefinition(sql: string, table: string): string {
 
 describe("room migrations", () => {
   it.each([
-    // A head's shared rooms survive their account (rooms.md "Account deletion").
+    // A head's shared rooms survive their account (rooms/account-deletion.md).
     ["Room", "Room_headUserId_fkey", "headUserId", "User", "ON DELETE SET NULL"],
     // PIPA withdrawal removes the user's participations (and, via them, their sheets).
     ["Participant", "Participant_userId_fkey", "userId", "User", "ON DELETE CASCADE"],

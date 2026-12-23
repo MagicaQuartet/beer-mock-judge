@@ -9,8 +9,8 @@
 //   as given and along its real path, compared with each root by
 //   `statSync(…, { bigint: true })`'s `dev` and `ino`. That catches the
 //   spellings text can't: another letter case or Unicode form, a firmlink
-//   (`/System/Volumes/Data/…`, which `realpathSync.native` keeps), `/.vol`,
-//   a Windows short name, a symlink or junction (gotchas/tooling.md).
+//   (`/System/Volumes/Data/…`, which `realpathSync.native` keeps), `/.vol`, a
+//   Windows short name, a symlink or junction (gotchas/tooling/filesystem.md).
 // - text, the backstop for a file system without inode numbers (inode 0): the
 //   candidate and each root, as given and as `realpathSync.native` returns
 //   them (the on-disk letter case and Unicode form; the JS `realpathSync`

@@ -39,7 +39,7 @@ const ALGORITHM = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
 /**
  * Apple ignores the CN; Chrome shows it in the certificate viewer. No "BJCP": it is a third-party
  * name. No comma: `@peculiar/x509` reads the name as RFC 4514 text, where a comma starts the next
- * part (gotchas/tooling.md).
+ * part (gotchas/tooling/network.md).
  */
 export const SUBJECT = "CN=beer-mock-judge self-signed (this computer)";
 
@@ -246,7 +246,8 @@ export type TlsFs = {
 export const nodeTlsFs: TlsFs = {
   mkdirSync,
   lstatSync,
-  // realpath(3): Node's JS realpathSync reads a `..` after a link in a target as text (gotchas/tooling.md).
+  // realpath(3): Node's JS realpathSync reads a `..` after a link in a target as text
+  // (gotchas/tooling/filesystem.md).
   realpathSync: (file) => realpathSync.native(file),
   readlinkSync: (file) => readlinkSync(file),
   chmodSync,

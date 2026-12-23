@@ -16,8 +16,9 @@ import { historyCsv } from "@/lib/rooms/export-csv";
 // own; the request names no user or room, only where the page starts.
 //
 // GET with one possible write: getInstanceId's fallback upsert of the
-// server's random id, which the migration already seeded (auth.md "In-app
-// GETs must be side-effect-free": idempotent, not tied to any user).
+// server's random id, which the migration already seeded
+// (auth/sessions-and-login.md "In-app GETs must be side-effect-free":
+// idempotent, not tied to any user).
 
 const NO_STORE = { "Cache-Control": "no-store" };
 

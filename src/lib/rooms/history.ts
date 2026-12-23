@@ -2,7 +2,7 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { canViewArchivedCritiques } from "@/lib/rooms/archive";
 import { canViewCritiques, visibleEntryResults } from "@/lib/rooms/visibility";
 
-// The loader for /history (rooms.md "Authorization": the /history exception).
+// The loader for /history (rooms/authorization.md: the /history exception).
 // It lists only the viewer's own sheets: the one own-only guard is the
 // `participant: { userId }` filter in the query, so no other judge's sheet is
 // ever read. Own sheets are always visible to their author (canViewSheet);

@@ -6,10 +6,11 @@ import { maybeReveal } from "@/lib/rooms/reveal";
 import { ENTRY_STATUS, ROOM_STATUS } from "@/lib/rooms/status";
 import { isDiskFull, isTransactionApiError } from "@/lib/prisma-errors";
 
-// Account deletion with room cleanup, as ONE transaction (rooms.md "Account
-// deletion"). /privacy, the sign-up notice and the account page describe
-// exactly this through src/app/_components/account-deletion-notice.tsx;
-// change the copy with the code.
+// Account deletion with room cleanup, as ONE transaction
+// (rooms/account-deletion.md). /privacy, the sign-up notice and the account
+// page describe exactly this through
+// src/app/_components/account-deletion-notice.tsx; change the copy with the
+// code.
 
 type CleanupTx = RoomTx & Pick<PrismaClient, "user">;
 

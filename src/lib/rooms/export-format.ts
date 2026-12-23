@@ -57,7 +57,8 @@ export const MAX_TOTAL_CRITIQUES = 10_000;
  * What one user's imported archive may hold in all, counted inside the import
  * transaction. Sized by the account-deletion cascade with every bound full
  * (measured, #47), against deleteUserAccount's 10 s timeout (decisions.md
- * "Per-user archive row bound" and its #47 annotation).
+ * "Per-user archive row bound", whose #47 annotation is in
+ * decisions-archive.md).
  */
 export const MAX_ARCHIVED_SESSIONS = 200;
 export const MAX_ARCHIVED_SHEETS = 10_000;

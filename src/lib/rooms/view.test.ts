@@ -66,7 +66,7 @@ describe("getRoomView", () => {
   });
 });
 
-// Sheet visibility through the loader (rooms.md "Visibility"): the whole
+// Sheet visibility through the loader (rooms/visibility.md): the whole
 // output is checked, so a value derived from a hidden sheet (total, spread,
 // revision) can't slip out by another field.
 describe("getRoomView sheet visibility", () => {

@@ -240,7 +240,7 @@ describe("only the author writes a sheet", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Room- and entry-status guards (rooms.md guard table).
+// Room- and entry-status guards (the guard table in rooms/authorization.md).
 
 describe("status guards", () => {
   const draftOrSubmit: [string, Action][] = [
@@ -285,7 +285,8 @@ describe("status guards", () => {
   });
 
   // The lock's entry filter must name THIS entry: a sibling entry in the
-  // allowed state must not open the target (findings/testing.md).
+  // allowed state must not open the target
+  // (findings/testing/actions-and-guards.md).
   it("reviseSheet refuses a JUDGING entry while a sibling entry is REVEALED, keeping the blind revision 1", async () => {
     const { roomId, entryId, otherEntryId } = await judgingRoom();
     for (const u of [head, judge, third]) await makeSheet(db, otherEntryId, u.id, { submitted: true });

@@ -2,8 +2,8 @@ import { z } from "zod";
 import type { FormState } from "@/lib/form";
 import { cleanUserText, codePointLength, hasVisibleText } from "@/lib/text";
 
-// Input bounds for rooms and entries (rooms.md "Sheet integrity and input
-// bounds"). The DB has no length limits; these schemas are the only cap.
+// Input bounds for rooms and entries (rooms/sheets.md). The DB has no length
+// limits; these schemas are the only cap.
 // Free text is cleaned first (src/lib/text.ts), then capped in code points.
 
 export const ROOM_TITLE_MAX = 60;

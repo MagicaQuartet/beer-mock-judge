@@ -13,8 +13,8 @@ import {
 import { idSchema } from "@/lib/rooms/validation";
 import { cleanUserText, codePointLength } from "@/lib/text";
 
-// Server-side input bounds for scoresheets (rooms.md "Sheet integrity and
-// input bounds"). The DB has no limits; these schemas are the only cap.
+// Server-side input bounds for scoresheets (rooms/sheets.md). The DB has no
+// limits; these schemas are the only cap.
 
 export const COMMENT_MAX = 1000;
 /** Most revisions one sheet may have, the blind submission (revision 1) included. */

@@ -43,13 +43,14 @@ import { maybeReveal } from "@/lib/rooms/reveal";
 import { ENTRY_STATUS, ROOM_STATUS } from "@/lib/rooms/status";
 import { idSchema } from "@/lib/rooms/validation";
 
-// Scoresheet actions (rooms.md guard table). The form supplies only `entryId`;
-// it is re-resolved to its room, and the author is always the session user's
-// own Participant row there. No sheet, participant or room id is taken from
-// the form. Every room/entry-status guard is the first conditional write of
-// the transaction (lockRoom with an entry filter), and the submitted/draft
-// guard is the sheet write's own where clause. The critique action (#43, at the
-// end) takes a `sheetId` instead, re-resolved the same way.
+// Scoresheet actions (the guard table in rooms/authorization.md). The form
+// supplies only `entryId`; it is re-resolved to its room, and the author is
+// always the session user's own Participant row there. No sheet, participant
+// or room id is taken from the form. Every room/entry-status guard is the
+// first conditional write of the transaction (lockRoom with an entry filter),
+// and the submitted/draft guard is the sheet write's own where clause. The
+// critique action (#43, at the end) takes a `sheetId` instead, re-resolved the
+// same way.
 
 const NOT_OPEN = "지금은 이 출품의 채점표를 작성할 수 없습니다. 화면을 새로고침해 주세요.";
 const LOCKED = "제출한 채점표는 모든 심사위원이 제출해 공개되기 전까지 고칠 수 없습니다.";
@@ -357,10 +358,11 @@ async function requireCritiqueAuthor(sheetId: unknown) {
  * Save, edit or clear the caller's own critique of a sheet: any participant,
  * any submitted sheet of a FINALIZED entry (their own included), while the
  * room is JUDGING or CLOSED: the one write a CLOSED room takes besides the
- * account-deletion cascade (rooms.md). The form supplies only `sheetId` and
- * the six notes; the author is the session user's Participant row. The guard
- * is the first write (lockRoom with the entry and sheet filter). All notes
- * empty clears the critique. Never touches a score, the consensus or a place.
+ * account-deletion cascade (rooms/authorization.md). The form supplies only
+ * `sheetId` and the six notes; the author is the session user's Participant
+ * row. The guard is the first write (lockRoom with the entry and sheet
+ * filter). All notes empty clears the critique. Never touches a score, the
+ * consensus or a place.
  *
  * It doesn't bump Room.version (PM decision, PR #45): a participant can save
  * critiques without limit, and a bump would refresh every participant's open

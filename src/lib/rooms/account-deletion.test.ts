@@ -6,7 +6,7 @@ import { type DbOverrides, withOverrides } from "@/test/db-overrides";
 import { createTestDb } from "@/test/sqlite";
 import { makeCritique, makeRoom, makeSheet, makeUser, resetRooms, roomSnapshot, seedTestStyles } from "@/test/rooms";
 
-// The account-deletion room cleanup (rooms.md "Account deletion", steps 1-7)
+// The account-deletion room cleanup (rooms/account-deletion.md, steps 1-7)
 // against real SQLite: cascades, SetNull and the transaction are DB behaviour.
 
 vi.mock("@/lib/rooms/reveal", async (importOriginal) => {
@@ -118,11 +118,12 @@ describe("deleteUserAccount", () => {
     ]).toEqual([MAX_ARCHIVED_SESSIONS, MAX_ARCHIVED_SHEETS, MAX_ARCHIVED_REVISIONS, MAX_ARCHIVED_CRITIQUES]);
 
     // No wall-clock assertion (PR #49): SQLite test time swings several-fold
-    // when suites run in parallel (gotchas/testing.md). The bound's real guard
-    // is the transaction itself: it runs with DELETION_TX_OPTIONS' 30 s timeout
-    // (pinned by the test above), and a deletion that outgrew it would run again
-    // without overwriting (#93), so it must come back "overwritten". The measured
-    // times are in decisions.md ("Per-user archive row bound", and 2026-12-22 for
+    // when suites run in parallel (gotchas/testing/runs-and-timing.md). The
+    // bound's real guard is the transaction itself: it runs with
+    // DELETION_TX_OPTIONS' 30 s timeout (pinned by the test above), and a
+    // deletion that outgrew it would run again without overwriting (#93), so it
+    // must come back "overwritten". The measured times are in
+    // decisions-archive.md ("Per-user archive row bound", and 2026-12-22 for
     // the byte bound); BJCP_MEASURE_DELETION=1 logs them, on an idle machine.
     const started = performance.now();
     expect(await deleteUserAccount(db, me.id)).toBe("overwritten");
@@ -680,11 +681,12 @@ describe("deleteUserAccount: the deleted member's rows leave the database file (
   });
 });
 
-// Measurement only, not a check (gotchas/testing.md: no wall-clock bounds in blocking tests):
-// registered only with BJCP_MEASURE_DELETION=1, on an idle machine. The byte bound of one member's
-// imported archive (decisions.md "Per-user archive row bound", PR #49 round 2's shape: every row
-// bound full, every comment and note about 1 KB), deleted with and without secure_delete, and
-// VACUUMed. Logs the time and the peak size of the rollback journal for each (#93).
+// Measurement only, not a check (gotchas/testing/runs-and-timing.md: no wall-clock bounds in
+// blocking tests): registered only with BJCP_MEASURE_DELETION=1, on an idle machine. The byte
+// bound of one member's imported archive (decisions-archive.md "Per-user archive row bound",
+// PR #49 round 2's shape: every row bound full, every comment and note about 1 KB), deleted
+// with and without secure_delete, and VACUUMed. Logs the time and the peak size of the
+// rollback journal for each (#93).
 if (process.env.BJCP_MEASURE_DELETION) {
   describe("measurement: deleteUserAccount at the byte bound (#93)", () => {
     it("logs the time and the peak -journal size", async () => {

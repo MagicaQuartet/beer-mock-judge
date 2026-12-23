@@ -3,14 +3,14 @@ import type { NextConfig } from "next";
 /**
  * Invite codes travel in URL paths (/join/CODE) and in `?next=/join/CODE` on
  * /login and /signup, so those pages must not send the full URL as a Referer
- * to other origins (rooms.md "Invite join"). /login and /signup get it
+ * to other origins (rooms/invite.md). /login and /signup get it
  * unconditionally: it costs nothing when `next` is not an invite.
  */
 const REFERRER_SAME_ORIGIN = [{ key: "Referrer-Policy", value: "same-origin" }];
 // Known gap: Next answers "/join/CODE/" with a 308 to "/join/CODE" before these
 // rules apply, so that redirect has no Referrer-Policy (a "/join/:path*/" source
 // doesn't help; verified on next dev 15.5). It redirects same-origin, and the
-// page it lands on sends the header (rooms.md "Invite join").
+// page it lands on sends the header (rooms/invite.md).
 const INVITE_REFERRER_SOURCES = ["/join", "/join/:path*", "/login", "/signup"];
 
 /**
@@ -43,7 +43,8 @@ const nextConfig: NextConfig = {
   experimental: {
     // The history import (#36) uploads a file of up to 3 MB through a server
     // action; the action checks that bound itself (HISTORY_FILE_MAX_BYTES).
-    // The default limit is 1 MB. Never widen allowedOrigins here (auth.md "CSRF").
+    // The default limit is 1 MB. Never widen allowedOrigins here
+    // (auth/sessions-and-login.md "CSRF").
     serverActions: { bodySizeLimit: "4mb" },
   },
   async headers() {

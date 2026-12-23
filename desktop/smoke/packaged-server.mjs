@@ -289,8 +289,9 @@ function powershell(script, env, timeout = 60_000) {
 /**
  * A volume's file system (`DriveInfo.DriveFormat`, through PowerShell), for the WOF check's detail:
  * WOF needs NTFS and the WOF driver on that volume. Not `fsutil fsinfo volumeinfo`, which failed
- * with Error 3 for C:\ and D:\ spawned from here on the runner (gotchas/tooling.md). The drive goes
- * in through the environment, never into the script's text.
+ * with Error 3 for C:\ and D:\ spawned from here on the runner
+ * (gotchas/tooling/windows-and-binaries.md). The drive goes in through the environment, never into
+ * the script's text.
  */
 function volumeInfo(drive) {
   const info = powershell("$ErrorActionPreference = 'Stop'; 'FS ' + [System.IO.DriveInfo]::new([Environment]::GetEnvironmentVariable('SMOKE_DRIVE')).DriveFormat", {
@@ -346,10 +347,11 @@ const WOF_DENIED = "WOF start: nothing under --permission was denied (no ERR_ACC
 
 /**
  * Windows: WOF compression (`compact /exe`, what CompactOS uses) stores a file's data compressed
- * behind a reparse point that the WOF filter hides while it runs (gotchas/tooling.md; OneDrive's
- * placeholders, which libuv lists as links, are #126). A copy of the bundle gets WOF-compressed
- * files in public/ and .next/static/ (the folders the entry checks for keys and links before Next
- * serves them), and a start from it must be ready, not exit 24, and serve those files unchanged.
+ * behind a reparse point that the WOF filter hides while it runs
+ * (gotchas/tooling/windows-and-binaries.md; OneDrive's placeholders, which libuv lists as links,
+ * are #126). A copy of the bundle gets WOF-compressed files in public/ and .next/static/ (the
+ * folders the entry checks for keys and links before Next serves them), and a start from it must
+ * be ready, not exit 24, and serve those files unchanged.
  * The packaged bundle itself stays as built.
  *
  * The control measures the compression itself: compact must report each file [OK], and each
@@ -360,7 +362,7 @@ const WOF_DENIED = "WOF start: nothing under --permission was denied (no ERR_ACC
  * `bmj-wof-check` under the real %LOCALAPPDATA%, on the volume an install lives on), so nothing but
  * WOF differs from a plain install; compact's output, the sizes read and that volume's file system
  * go in the detail, with the runner's work drive's file system as a diagnostic line. The copy goes
- * through Node's JS walk (`copyFolderProblems`, gotchas/tooling.md).
+ * through Node's JS walk (`copyFolderProblems`, gotchas/tooling/windows-and-binaries.md).
  */
 async function wofCheck() {
   const dependents = [WOF_START, WOF_SERVED, WOF_STOP, WOF_DENIED];
@@ -388,7 +390,8 @@ async function wofCheck() {
   const statics = largestFiles(path.join(copy, ".next", "static"), 3, 16 * 1024);
   const files = [publicFile, ...statics];
   const compacted = spawnSync("compact.exe", ["/c", "/exe:xpress4k", ...files], { encoding: "utf8", timeout: 120_000 });
-  // A diagnostic only: while the WOF filter runs, a WOF file shows no reparse point (gotchas/tooling.md).
+  // A diagnostic only: while the WOF filter runs, a WOF file shows no reparse point
+  // (gotchas/tooling/windows-and-binaries.md).
   const queries = files.map((file) => {
     const query = spawnSync("fsutil.exe", ["reparsepoint", "query", file], { encoding: "utf8", timeout: 60_000 });
     return { file: path.relative(copy, file), status: query.status, stdout: bounded(query.stdout, 400), stderr: bounded(query.stderr, 200) };

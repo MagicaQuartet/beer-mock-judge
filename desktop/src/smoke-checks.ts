@@ -304,10 +304,10 @@ export type WofReading = { file: string; length: string | null; stored: string |
  * when compact exited 0, its one line for the file ends with `[OK]`, and the
  * file's stored size (`GetCompressedFileSizeW`) is above 0 and below its
  * length. Not by a reparse tag: while the WOF filter runs, a WOF file shows
- * none (gotchas/tooling.md). A stored size of 0 is a file whose data is
- * elsewhere (a cloud placeholder), not a compressed one. Fails closed: a
- * reading that isn't a plain byte count, or two files of one name (compact's
- * lines name the file alone), is a problem.
+ * none (gotchas/tooling/windows-and-binaries.md). A stored size of 0 is a
+ * file whose data is elsewhere (a cloud placeholder), not a compressed one.
+ * Fails closed: a reading that isn't a plain byte count, or two files of one
+ * name (compact's lines name the file alone), is a problem.
  */
 export function wofFileProblems(compact: { status: number | null; stdout: string }, files: readonly WofReading[]): string[] {
   if (files.length === 0) return ["no file to compress"];
@@ -365,7 +365,7 @@ export function spellcheckControlProblem(text: string | null, lang: string): str
  * walk (a `filter`), never its native copy: Node 22.24.0's `cpSync` of a
  * folder without a filter builds the destination from UTF-8 bytes and, on
  * Windows, writes a non-ASCII one to a mis-encoded sibling with no error
- * (gotchas/tooling.md).
+ * (gotchas/tooling/windows-and-binaries.md).
  */
 export function copyFolderProblems(from: string, to: string, needed: readonly string[]): string[] {
   try {

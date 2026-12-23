@@ -3,7 +3,7 @@ import { ENTRY_STATUS, ROOM_STATUS } from "@/lib/rooms/status";
 
 /**
  * Reveal every given entry whose room is JUDGING and for which every current
- * participant has a submitted sheet (rooms.md "Sheet integrity"). A
+ * participant has a submitted sheet (rooms/sheets.md). A
  * participant with no Scoresheet row counts as unsubmitted. In a solo room
  * (`Room.isSolo`, fixed at start) the entry goes straight to FINALIZED (D3);
  * otherwise JUDGING → REVEALED. Each transition bumps the room's version.
@@ -13,7 +13,7 @@ import { ENTRY_STATUS, ROOM_STATUS } from "@/lib/rooms/status";
  * conditional write (`status: JUDGING`, room JUDGING), so two last submits
  * that both see "everyone submitted" reveal the entry exactly once; SQLite
  * also serializes the two transactions (on a database with weaker isolation,
- * lock the Room row first; see rooms.md). Returns the ids it moved.
+ * lock the Room row first; see rooms/sheets.md). Returns the ids it moved.
  */
 export async function maybeReveal(tx: RoomTx, entryIds: readonly string[]): Promise<string[]> {
   const moved: string[] = [];

@@ -8,7 +8,7 @@ export type RoomTx = Pick<
 >;
 
 /**
- * The room-status guard as a WRITE (rooms.md "Authorization"): bump
+ * The room-status guard as a WRITE (rooms/authorization.md): bump
  * `Room.version` only if the room is in one of `statuses` (and matches
  * `where`). Run it as the first write of a transaction and abort on `false`;
  * SQLite then holds the write lock for the rest of the transaction, so later
@@ -16,14 +16,14 @@ export type RoomTx = Pick<
  * write would not be a guard.
  *
  * `where` narrows the guard further (e.g. "and this entry is JUDGING").
- * `bumpVersion: false` is for writes that must not show up in polling (rooms.md
- * "Which writes bump Room.version"): `saveDraft`, because drafting in the blind
- * phase must not show; `saveCritique`, because any participant can repeat it
- * without limit while the room is JUDGING or CLOSED, and such a write must not
- * bump the version (or must refuse no-change and be capped). The guard is still
- * a conditional write, it just changes nothing. That keeps polling blind only
- * because Room has no `@updatedAt` column; adding one would make every guard
- * write visible.
+ * `bumpVersion: false` is for writes that must not show up in polling
+ * (rooms/sheets.md, "Which writes bump Room.version"): `saveDraft`, because
+ * drafting in the blind phase must not show; `saveCritique`, because any
+ * participant can repeat it without limit while the room is JUDGING or CLOSED,
+ * and such a write must not bump the version (or must refuse no-change and be
+ * capped). The guard is still a conditional write, it just changes nothing.
+ * That keeps polling blind only because Room has no `@updatedAt` column;
+ * adding one would make every guard write visible.
  */
 export async function lockRoom(
   tx: Pick<RoomTx, "room">,

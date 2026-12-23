@@ -33,9 +33,10 @@ import {
   type RoomActionState,
 } from "@/lib/rooms/validation";
 
-// Room actions. Guards per rooms.md: actor ids from the session, resource ids
-// re-resolved to their room, and every room-status guard is a conditional
-// write inside the transaction (lockRoom / updateMany where status).
+// Room actions. Guards per rooms/authorization.md: actor ids from the
+// session, resource ids re-resolved to their room, and every room-status guard
+// is a conditional write inside the transaction (lockRoom / updateMany where
+// status).
 
 const ALREADY_DONE = "이미 처리되었습니다. 화면을 새로고침해 주세요.";
 const INVALID_INVITE = "초대 코드가 유효하지 않거나 이미 시작된 방입니다.";
@@ -292,7 +293,8 @@ export async function joinRoom(_prev: RoomActionState, formData: FormData): Prom
   if (!code) notFound();
 
   // No status filter here on purpose: the LOBBY guard is the conditional write
-  // below (rooms.md "Authorization"), so it is the one guard and is tested as such.
+  // below (rooms/authorization.md), so it is the one guard and is tested as
+  // such.
   const room = await db.room.findUnique({ where: { inviteCode: code }, select: { id: true } });
   if (!room) return { error: INVALID_INVITE };
   // Already in (also when the room has since started): go to the room.

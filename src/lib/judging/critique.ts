@@ -4,12 +4,12 @@ import { SECTIONS, type Section } from "@/lib/judging/scoring";
 import { COMMENT_MAX } from "@/lib/judging/validation";
 import { cleanUserText, codePointLength, hasVisibleText } from "@/lib/text";
 
-// Post-judging critiques of a sheet (#43; the critique bullets in rooms.md
-// "Visibility", "Authorization", "History export and import", "Sheet
-// integrity and input bounds" (this file's cap) and "Account deletion"): one per
-// (sheet, author participant), five per-section notes plus a general one, all
-// optional. Practice only: a critique never changes a score, the consensus or
-// a place. The DB has no length limits; this schema is the only cap.
+// Post-judging critiques of a sheet (#43; the critique bullets in
+// rooms/visibility.md, authorization.md, history.md, sheets.md (this file's
+// cap) and account-deletion.md): one per (sheet, author participant), five
+// per-section notes plus a general one, all optional. Practice only: a
+// critique never changes a score, the consensus or a place. The DB has no
+// length limits; this schema is the only cap.
 
 export type SectionNoteField = `${Section}Note`;
 export type NoteField = SectionNoteField | "generalNote";

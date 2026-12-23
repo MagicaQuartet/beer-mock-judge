@@ -612,7 +612,7 @@ export function archiveCritiques(list: ArchiveCritiqueRow[]): ExportCritique[] {
  * refresh can move it by arithmetic on the stored numbers alone. The stored
  * sizes are in the current file version: a format change that alters what
  * archiveSession writes must re-measure both columns for every stored row
- * (invariants/rooms.md).
+ * (invariants/rooms/history.md).
  */
 export function archiveSessionBytes(a: ArchiveRow): { total: number; exportBytes: number; critiqueBytes: number[][] } {
   const session = archiveSession(a);

@@ -263,7 +263,7 @@ function realPathOf(dir: string): string {
  *   engine is a native addon; `addonsAllowed`), so "no grant" isn't read as
  *   a full sandbox. Only then the grant, saying what it costs:
  *   `--allow-worker` lets any code start a worker outside the permission
- *   model (gotchas/tooling.md).
+ *   model (gotchas/tooling/node-process.md).
  * - `module.registerHooks` (`registerHooks` true): `module.register` isn't
  *   called there, so neither a newer Node nor `--allow-worker` helps; only
  *   the option that blocks it does.
@@ -804,9 +804,9 @@ function messageOf(error: unknown): string {
 /**
  * `dir` with its symlinks resolved, in the letter case and Unicode form
  * stored on disk (`realpathSync.native`; the JS `realpathSync` keeps both as
- * given, gotchas/tooling.md), falling back to `realpathSync` where `.native`
- * throws. A firmlink spelling (`/System/Volumes/Data/…` on macOS) survives
- * both, so `sameFolder` compares identities.
+ * given, gotchas/tooling/filesystem.md), falling back to `realpathSync`
+ * where `.native` throws. A firmlink spelling (`/System/Volumes/Data/…` on
+ * macOS) survives both, so `sameFolder` compares identities.
  */
 function realPathOnDisk(dir: string): string {
   try {
@@ -1120,13 +1120,13 @@ const DATA_UNKNOWN = "데이터베이스 파일이 들어 있는지 알 수 없�
  * refuses it. Nor is one whose path can't be looked up: with `.next` itself
  * a file, `.next/static` gives ENOTDIR on POSIX, which `servedKeyFiles`
  * refuses with 24 and a message that deletes nothing, and ENOENT on Windows
- * (gotchas/tooling.md), which passes as a missing folder; `.next` isn't
- * served, so its header isn't read. Its own code, since its remedy moves
- * the file, with the files named after it, out of the bundle and
- * `BJCP_TLS_DIR`, and never deletes it, where 24's remedies delete a key or
- * a link (#88; PR #92 rounds 1 and 2). Headers are read only in the served
- * folders (about 3 ms there; 420–530 ms for the whole bundle), so a file
- * with a data header elsewhere under another name isn't seen.
+ * (gotchas/tooling/windows-and-binaries.md), which passes as a missing
+ * folder; `.next` isn't served, so its header isn't read. Its own code,
+ * since its remedy moves the file, with the files named after it, out of the
+ * bundle and `BJCP_TLS_DIR`, and never deletes it, where 24's remedies
+ * delete a key or a link (#88; PR #92 rounds 1 and 2). Headers are read only
+ * in the served folders (about 3 ms there; 420–530 ms for the whole bundle),
+ * so a file with a data header elsewhere under another name isn't seen.
  */
 function bundleDataProblem(bundleDir: string): string | null {
   const data = new Set<string>();

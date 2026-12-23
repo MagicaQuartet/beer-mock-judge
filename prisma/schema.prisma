@@ -226,7 +226,8 @@ model InstanceMeta {
 
 /// One imported past session (#36): a snapshot of a CLOSED or TERMINATED room
 /// as the exporter could see it on another server. Private to `userId`; never
-/// linked to any room, user or style here. Rules: rooms.md "/history exception".
+/// linked to any room, user or style here. Rules: rooms/authorization.md (the
+/// /history exception) and rooms/history.md.
 model ArchivedSession {
   id               String          @id @default(uuid())
   userId           String

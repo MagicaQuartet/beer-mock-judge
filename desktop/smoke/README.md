@@ -47,7 +47,7 @@ before anything runs. The one exception is the WOF copy's folder,
 folder exactly, only on a runner (`RUNNER_TEMP` set), and judged by its real
 path too. They copy folders through Node's JS walk (`copyFolderProblems`):
 Node 22.24.0's native folder copy writes a non-ASCII destination to a
-mis-encoded sibling on Windows (`gotchas/tooling.md`).
+mis-encoded sibling on Windows (`gotchas/tooling/windows-and-binaries.md`).
 
 Each step runs even when an earlier one failed, so one failure doesn't hide
 the rest. On failure the job uploads the in-app smoke's reports and logs
