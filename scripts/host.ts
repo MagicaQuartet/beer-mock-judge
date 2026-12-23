@@ -3,9 +3,9 @@
 // A thin wrapper; the decisions live in src/lib/host/lan.ts. It runs
 // `next dev` bound to 0.0.0.0, because `next start` by default (without
 // `BJCP_LAN_HTTP=1`) sets a Secure session cookie that browsers drop over
-// plain-HTTP LAN (gotchas/nextjs.md); switching to a production build is a
-// follow-up (decisions.md 2026-12-11). It prints the base URL and its QR
-// code. The server's output passes through
+// plain-HTTP LAN (gotchas/nextjs/dev-and-lan.md); switching to a production
+// build is a follow-up (decisions.md 2026-12-11). It prints the base URL and
+// its QR code. The server's output passes through
 // `pipeRedacted`, since `next dev` logs request paths and an invite code is a
 // bearer secret (src/lib/rooms/invite.ts). The LAN URL is handed to the app as
 // BJCP_LAN_ORIGIN, so a head who opens the room on localhost still gets an
