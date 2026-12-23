@@ -91,16 +91,32 @@ function detail(ctx: ExitContext, ...lines: string[]): string {
  *   that also names disabled IPv6 (the entry's port check probes `::1`).
  * - 24: the certificate folder (BJCP_TLS_DIR), or a key, PEM file or link in
  *   a folder the server serves without login (`public/`, `.next/static/`,
- *   `static/`). The entry's message names which. The advice is to fix the
- *   folder, or to reinstall the app for its served files: 25's check runs
- *   first, so the bundle holds no data file then. Never deleting the data
- *   folder. Never retried without TLS.
+ *   `static/`). The entry's message names which. For the certificate folder:
+ *   fix its owner or permissions, or delete the lock file the message names.
+ *   For the served files, the message gives the steps, one of four
+ *   (`servedKeyFiles`): delete a key or PEM file, delete a link inside a
+ *   served folder or the legacy `static` link, or, for a served folder that
+ *   is itself a link, move the server folder out and reinstall; with TLS,
+ *   which the app always has, each also deletes BJCP_TLS_DIR. So the dialog
+ *   points to the message's steps and adds only what the message can't say
+ *   (#113, PR #125 round 1): BJCP_TLS_DIR is the app data folder's
+ *   certificate folder (`tls`), whose deletion makes a new certificate; and
+ *   when the message says to reinstall, the server folder goes first out of
+ *   the install folder and the certificate folder, to a folder that isn't
+ *   synced, and is deleted once the app runs again. 25's check runs first,
+ *   but it finds only files named as a database, journal, WAL or backup, and
+ *   SQLite headers in served folders: a data file under another name
+ *   outside them would go with a reinstall, so the move comes first. Never
+ *   deleting the data folder. Never retried without TLS.
  * - 25: a data file in the app's server files: a file named as a database,
  *   journal, WAL or backup anywhere in the bundle, one starting with a SQLite
  *   header in a served folder, or a bundle folder or file the check can't
- *   read. Move the named files and the files named after them out of the app
- *   folder and the certificate folder; never delete them, and never reinstall
- *   first (that deletes them too). The log is asked for.
+ *   read. Move the named files and the files named after them out of the
+ *   install folder and the certificate folder, to a folder that isn't
+ *   synced; never delete them before that, and never reinstall first (that
+ *   deletes them too). Once the app runs again, check the moved files and
+ *   delete them unless they are a database or backup still needed. The log
+ *   is asked for.
  * - anything else, a signal or 0 (a stop nobody here asked for): a crash,
  *   which may restart. A SIGKILL the shell didn't send may come from
  *   security software.
@@ -187,7 +203,10 @@ export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
         detail: detail(
           ctx,
           "아래 서버 메시지가 인증서 폴더(tls)나 그 위 폴더를 가리키면, 그 폴더나 링크의 소유자·권한을 고치거나 메시지가 알려 주는 잠금 파일을 지운 뒤 다시 시도해 주세요.",
-          "메시지가 앱의 서버 파일(public, static 등)에 든 키, 인증서(PEM) 파일이나 링크를 가리키면 설치된 앱 파일이 바뀐 것입니다. 앱을 삭제한 뒤 새로 설치해 주세요(덮어쓰지 마세요).",
+          "메시지가 앱의 서버 파일(public, static 등)에 든 키, 인증서(PEM) 파일이나 링크를 가리키면 설치된 앱 파일이 바뀐 것입니다. 메시지가 알려 주는 단계를 따르되, 아래 내용을 함께 지켜 주세요.",
+          "메시지가 지우라고 하는 BJCP_TLS_DIR 폴더는 앱 데이터 폴더의 인증서 폴더(tls)입니다. 개인 키가 복사됐을 수 있어 지우는 것이며, 지우면 다음 시작에서 새 인증서를 만듭니다.",
+          "메시지가 다시 설치하라고 하면, 먼저 메시지에 나온 서버 폴더(server)를 앱의 설치 폴더와 인증서 폴더(tls) 밖의, 동기화되지 않는 폴더(예: 다운로드 폴더)로 옮기세요. 그다음 앱을 삭제한 뒤 새로 설치하고, 덮어쓰지 마세요.",
+          "앱이 다시 실행되면 옮긴 서버 폴더에 필요한 파일이 없는지 확인한 뒤 그 폴더를 지우세요. 개인 키나 회원 정보가 든 파일이 남아 있을 수 있습니다.",
           DATA_FOLDER_STAYS,
         ),
         restart: true,
@@ -199,10 +218,11 @@ export function exitOutcome(exit: UnaskedExit, ctx: ExitContext): ExitOutcome {
         message: "앱의 서버 파일 안에서 데이터 파일이 발견되어 서버를 시작하지 않았습니다. (오류 코드 25)",
         detail: detail(
           ctx,
-          "아래 서버 메시지가 가리키는 파일과, 그 옆에서 이름이 그 파일 이름으로 시작하는 파일(-journal, -wal, -shm 등)을 모두 앱 폴더와 인증서 폴더(tls) 밖의 다른 폴더로 옮긴 뒤 다시 시작해 주세요.",
-          "그 파일들은 지우지 마세요. 회원 정보와 심사 기록이 든 데이터베이스나 그 백업일 수 있습니다.",
+          "아래 서버 메시지가 가리키는 파일과, 그 옆에서 이름이 그 파일 이름으로 시작하는 파일(-journal, -wal, -shm 등)을 모두 앱 폴더(설치 폴더)와 인증서 폴더(tls) 밖의, 동기화되지 않는 폴더(예: 다운로드 폴더)로 옮긴 뒤 다시 시작해 주세요.",
+          "그 파일들은 옮기기 전에 지우지 마세요. 회원 정보와 심사 기록이 든 데이터베이스나 그 백업일 수 있습니다.",
           "앱을 먼저 삭제하거나 다시 설치하지 마세요. 그러면 그 파일들도 함께 지워집니다.",
           "메시지가 파일이나 폴더를 확인하지 못했다고 하면, 지우지 말고 읽을 수 있게 권한을 고친 뒤 다시 시작해 주세요.",
+          "앱이 다시 실행되면 옮긴 파일을 확인하고, 아직 필요한 데이터베이스나 백업이 아니면 지우세요.",
           "그 파일이 왜 그곳에 있는지 모르겠다면 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.",
           LOG_MAY_HOLD_MEMBER_DATA,
         ),

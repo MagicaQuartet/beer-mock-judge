@@ -27,6 +27,11 @@ const linesOf = (code: number) => {
 };
 /** Any mention of deleting: 삭제, or a form of 지우다 (지우, 지운, 지워, 지웁). */
 const DELETION = /지[우운워웁]|삭제/;
+/** Exit 24's one deletion beyond the app's own and the lock file: the certificate folder, as the entry's BJCP_TLS_DIR step says. */
+const TLS_LINE = "메시지가 지우라고 하는 BJCP_TLS_DIR 폴더는 앱 데이터 폴더의 인증서 폴더(tls)입니다. 개인 키가 복사됐을 수 있어 지우는 것이며, 지우면 다음 시작에서 새 인증서를 만듭니다.";
+/** The cleanup after a move, once the app runs again: 24's moved server folder, 25's moved files. */
+const MOVED_24 = "앱이 다시 실행되면 옮긴 서버 폴더에 필요한 파일이 없는지 확인한 뒤 그 폴더를 지우세요. 개인 키나 회원 정보가 든 파일이 남아 있을 수 있습니다.";
+const MOVED_25 = "앱이 다시 실행되면 옮긴 파일을 확인하고, 아직 필요한 데이터베이스나 백업이 아니면 지우세요.";
 
 describe("exitOutcome", () => {
   it("matches the entry's exit codes", () => {
@@ -92,7 +97,11 @@ describe("exitOutcome", () => {
     expect(d.detail).toContain("IPv6");
   });
 
-  it("24: the certificate folder, or a key, PEM file or link in the app's served files, with the reinstall advice; never deleting the data folder; retried with TLS, never without", () => {
+  // The served-files message gives one of four remedies (servedKeyFiles: delete a key or PEM file,
+  // delete a link inside a served folder or the legacy static link, or move the server folder out
+  // and reinstall for a served folder that is itself a link), each with "delete BJCP_TLS_DIR" under
+  // TLS. So the dialog points to the message's steps and adds only what the message can't say.
+  it("24: the certificate folder, or the served files by the message's own steps, with what it can't say; never deleting the data folder; retried with TLS, never without", () => {
     expect(dialog(exitOutcome(exit(24), ctx))).toMatchObject({
       message: "HTTPS 인증서 폴더나 앱의 서버 파일(키, 인증서, 링크)에 문제가 있어 서버를 시작하지 못했습니다. (오류 코드 24)",
       restart: true,
@@ -100,32 +109,58 @@ describe("exitOutcome", () => {
     const lines = linesOf(24);
     expect(lines).toEqual([
       "아래 서버 메시지가 인증서 폴더(tls)나 그 위 폴더를 가리키면, 그 폴더나 링크의 소유자·권한을 고치거나 메시지가 알려 주는 잠금 파일을 지운 뒤 다시 시도해 주세요.",
-      "메시지가 앱의 서버 파일(public, static 등)에 든 키, 인증서(PEM) 파일이나 링크를 가리키면 설치된 앱 파일이 바뀐 것입니다. 앱을 삭제한 뒤 새로 설치해 주세요(덮어쓰지 마세요).",
+      "메시지가 앱의 서버 파일(public, static 등)에 든 키, 인증서(PEM) 파일이나 링크를 가리키면 설치된 앱 파일이 바뀐 것입니다. 메시지가 알려 주는 단계를 따르되, 아래 내용을 함께 지켜 주세요.",
+      TLS_LINE,
+      "메시지가 다시 설치하라고 하면, 먼저 메시지에 나온 서버 폴더(server)를 앱의 설치 폴더와 인증서 폴더(tls) 밖의, 동기화되지 않는 폴더(예: 다운로드 폴더)로 옮기세요. 그다음 앱을 삭제한 뒤 새로 설치하고, 덮어쓰지 마세요.",
+      MOVED_24,
       "회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.",
     ]);
-    expect(lines.join("\n")).not.toMatch(/폴더를 (지워|삭제)/);
+    // The data folder is never deleted: the only line naming it with a deletion is the "don't", and
+    // the certificate folder's line names the tls folder inside it, which holds no member data (the
+    // entry refuses a database there).
+    for (const line of lines) {
+      if (line.includes("데이터 폴더") && DELETION.test(line)) expect([DATA_FOLDER_STAYS, TLS_LINE], line).toContain(line);
+    }
+    expect(TLS_LINE).toContain("인증서 폴더(tls)");
+    // No reinstall advice of its own: only "if the message says to reinstall".
+    const reinstall = lines[3];
+    expect(reinstall.startsWith("메시지가 다시 설치하라고 하면")).toBe(true);
+    // #113: the move comes before the reinstall, as the entry's own step says ("앱이라면 앱 폴더 밖으로
+    // 옮긴 뒤 다시 설치"): exit 25's check finds only data files by name or SQLite header, so a
+    // reinstall first could take a differently named one with it. PR #125: to a folder that isn't
+    // synced, out of the certificate folder the message has deleted, and removed once the app runs.
+    expect(reinstall.indexOf("옮기세요")).toBeGreaterThan(-1);
+    expect(reinstall.indexOf("옮기세요")).toBeLessThan(reinstall.indexOf("앱을 삭제한 뒤"));
+    expect(reinstall).toContain("동기화되지 않는 폴더(예: 다운로드 폴더)로");
+    expect(lines.indexOf(MOVED_24)).toBeGreaterThan(lines.indexOf(reinstall));
   });
 
   // 25's remedy must not delete: reinstalling the app first would delete the files it names (#92,
   // one exit code, one kind of remedy).
-  it("25: a data file in the app's server files: move it and the files named after it out of the app and certificate folders; never delete it, nor reinstall first; send the log", () => {
+  it("25: a data file in the app's server files: move it and the files named after it out of the install and certificate folders to an unsynced one; never delete it before that, nor reinstall first; check and clean up once the app runs; send the log", () => {
     expect(dialog(exitOutcome(exit(25), ctx))).toMatchObject({
       message: "앱의 서버 파일 안에서 데이터 파일이 발견되어 서버를 시작하지 않았습니다. (오류 코드 25)",
       restart: true,
     });
     const lines = linesOf(25);
     expect(lines).toEqual([
-      "아래 서버 메시지가 가리키는 파일과, 그 옆에서 이름이 그 파일 이름으로 시작하는 파일(-journal, -wal, -shm 등)을 모두 앱 폴더와 인증서 폴더(tls) 밖의 다른 폴더로 옮긴 뒤 다시 시작해 주세요.",
-      "그 파일들은 지우지 마세요. 회원 정보와 심사 기록이 든 데이터베이스나 그 백업일 수 있습니다.",
+      "아래 서버 메시지가 가리키는 파일과, 그 옆에서 이름이 그 파일 이름으로 시작하는 파일(-journal, -wal, -shm 등)을 모두 앱 폴더(설치 폴더)와 인증서 폴더(tls) 밖의, 동기화되지 않는 폴더(예: 다운로드 폴더)로 옮긴 뒤 다시 시작해 주세요.",
+      "그 파일들은 옮기기 전에 지우지 마세요. 회원 정보와 심사 기록이 든 데이터베이스나 그 백업일 수 있습니다.",
       "앱을 먼저 삭제하거나 다시 설치하지 마세요. 그러면 그 파일들도 함께 지워집니다.",
       "메시지가 파일이나 폴더를 확인하지 못했다고 하면, 지우지 말고 읽을 수 있게 권한을 고친 뒤 다시 시작해 주세요.",
+      MOVED_25,
       "그 파일이 왜 그곳에 있는지 모르겠다면 문제를 알릴 때 아래 로그 파일을 함께 보내 주세요.",
       "로그 파일에 회원 정보가 들어 있을 수 있습니다. 다른 사람에게 보내기 전에 파일을 열어 확인하고, 회원 정보는 가린 뒤 보내 주세요.",
     ]);
-    // No line advises a deletion or a reinstall except as a "don't" (every form of 지우다: 지우, 지운, 지워, 지웁).
+    // No line advises a deletion or a reinstall except as a "don't" (every form of 지우다: 지우, 지운, 지워, 지웁),
+    // but for the one cleanup step (PR #125): the moved copies, once the app runs again, after a check.
     for (const line of lines) {
-      if (DELETION.test(line) || line.includes("설치")) expect(line, line).toMatch(/마세요|지우지 말고|지워집니다/);
+      if (line === MOVED_25) continue;
+      // "설치" as an act (설치 폴더, the install folder by name, isn't one).
+      if (DELETION.test(line) || /설치(?! 폴더)/.test(line)) expect(line, line).toMatch(/마세요|지우지 말고|지워집니다/);
     }
+    expect(MOVED_25.startsWith("앱이 다시 실행되면 옮긴 파일을 확인하고")).toBe(true);
+    expect(lines.indexOf(MOVED_25)).toBeGreaterThan(0);
   });
 
   it("a crash, a signal or an unasked 0 may restart; a SIGKILL nobody here sent names security software", () => {
@@ -160,13 +195,17 @@ describe("exitOutcome", () => {
       "회원 정보와 심사 기록이 든 데이터 폴더는 지우지 마세요. 앱을 다시 설치해도 그대로 남습니다.",
       "(ready line: local)",
     ]);
-    // The only deletions advised are the app's own and, the one exception, exit 24's lock file
-    // (it holds no member data); anything else mentioned is a "don't".
+    // The only deletions advised are the app's own and, on exit 24, the lock file and the certificate
+    // folder (neither holds member data: the entry refuses a database in BJCP_TLS_DIR), and the moved
+    // server folder once the app runs again (PR #125); anything else mentioned is a "don't".
     const lockLine = "아래 서버 메시지가 인증서 폴더(tls)나 그 위 폴더를 가리키면, 그 폴더나 링크의 소유자·권한을 고치거나 메시지가 알려 주는 잠금 파일을 지운 뒤 다시 시도해 주세요.";
-    expect(linesOf(24)).toContain(lockLine);
+    const exceptions = [lockLine, TLS_LINE, MOVED_24];
+    for (const line of exceptions) expect(linesOf(24)).toContain(line);
     for (const line of [...spawn, ...protocol, ...linesOf(24)]) {
-      if (DELETION.test(line) && line !== lockLine) expect(line, line).toMatch(/앱을 삭제한 뒤|지우지 마세요/);
+      if (DELETION.test(line) && !exceptions.includes(line)) expect(line, line).toMatch(/앱을 삭제한 뒤|지우지 마세요/);
     }
+    // And no other dialog has them.
+    for (const line of [...spawn, ...protocol, ...linesOf(25)]) expect([TLS_LINE, MOVED_24]).not.toContain(line);
   });
 
   it("a crash asks for the log if it happens again, and says the log may hold member data", () => {
