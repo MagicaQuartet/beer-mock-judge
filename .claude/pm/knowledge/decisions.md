@@ -148,7 +148,7 @@ The entry's steps live in `runServerEntry(deps)` and their binding to a process 
 - sets umask 0077;
 - needs Node 20.6 or later.
 
-Rejected: polling the port (a race with another listener) and parsing Next's "Ready in" line (no stable format) for readiness. Left accepted: fec0::/10, fc00::/7 and `::` as `HOSTNAME`.
+Rejected: polling the port (a race with another listener) and parsing Next's "Ready in" line (no stable format) for readiness. Left accepted: fec0::/10, fc00::/7 and `::` as `HOSTNAME`. Known gap: on a host without IPv6 sockets the port check's `::1` probe counts EAFNOSUPPORT as busy, so every start exits 23 until #42 item 3 (`probePort` in `src/lib/host/lan.ts`).
 
 The caller starts it with a minimal environment (README "Contract for callers"). On a Node that loads ES modules by `require()` but lacks `registerHooks`, the caller also passes `--no-experimental-require-module`. The caller pipes the output through `pipeRedacted`. The desktop app passes `BJCP_TLS_DIR` and `BJCP_LOCAL_PORT=0`, and never `BJCP_LAN_HTTP`. #82 must set `BJCP_LAN_ORIGIN=https://<HOSTNAME>:<PORT>` only while sharing is on, with `HOSTNAME` that same LAN IPv4, must show `tls.sha256`, and must restart the entry when the advertised LAN address changes (README "Serving HTTPS on the LAN").
 
