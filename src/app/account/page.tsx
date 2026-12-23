@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { AccountDeletionRoomItems } from "@/app/_components/account-deletion-notice";
 import { logout } from "@/app/actions/auth";
 import { requireUser } from "@/lib/auth/require-user";
@@ -28,7 +29,13 @@ export default async function AccountPage() {
 
       <section className="flex flex-col gap-3 rounded-md border border-red-500/40 p-4">
         <h2 className="text-lg font-bold text-red-700 dark:text-red-400">계정 삭제</h2>
-        <p className="text-sm">계정 삭제는 즉시 처리되며 되돌릴 수 없습니다.</p>
+        <p className="text-sm">
+          계정 삭제는 즉시 처리되며 되돌릴 수 없습니다. 삭제한 정보가 백업이나 로그 등에 한동안 남을 수 있는 경우는{" "}
+          <Link href="/privacy" className="underline underline-offset-2">
+            개인정보 처리방침
+          </Link>{" "}
+          3항에 적혀 있습니다.
+        </p>
         <ul className="list-disc pl-5 text-sm">
           <AccountDeletionRoomItems />
         </ul>

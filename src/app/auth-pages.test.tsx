@@ -250,8 +250,9 @@ describe("account-deletion disclosure", () => {
       "같은 방 참가자는 완료되거나 종료된 방에서 자신이 볼 수 있었던 심사 기록을 파일로 내려받을 수 있으며, 이 파일에는 그 참가자에게 보이던 다른 심사위원의 아이디와 채점표(수정 이력 포함), 완료된 방에서 보이던 첨삭(첨삭을 쓴 참가자의 아이디와 메모, 수정 시각)이 들어 있습니다. 파일에는 방장의 아이디와 방장이 입력한 내용(방 이름, 출품 이름과 메모, 합의 점수와 요약, 순위)과 내가 가져온 기록도 함께 들어갑니다. 내 아이디와 채점표, 첨삭, 방장으로 입력한 내용도 다른 참가자가 내려받은 파일에 들어갈 수 있습니다. 내려받은 파일은 서비스 밖에 저장되므로 서비스가 관리하거나 삭제할 수 없으며, 계정을 삭제해도 삭제되지 않습니다. 가져온 기록은 가져온 회원 본인에게만 보이며, 그 안의 아이디는 이름으로만 저장되고 이 서비스의 계정과 연결하지 않습니다.",
     );
     expect(s2).toContain("내 심사 기록 보관(기록 파일 내보내기와 가져오기, 가져온 기록의 첨삭 갱신)");
-    // #93 (2026-12-22): what a deletion leaves in the database file; the new effective date.
-    expect(text).toContain("이 개인정보 처리방침은 2026년 12월 22일부터 시행합니다.");
+    // #113 (2026-12-23): the copies and records that stay; the new effective date (#93's 12-22 before it).
+    expect(text).toContain("이 개인정보 처리방침은 2026년 12월 23일부터 시행합니다.");
+    expect(text).not.toContain("2026년 12월 22일부터 시행합니다");
     expect(text).not.toContain("2026년 12월 17일부터 시행합니다");
     expect(text).not.toContain("2026년 12월 16일부터 시행합니다");
     expect(text).not.toContain("2026년 12월 15일");
@@ -319,9 +320,12 @@ describe("account-deletion disclosure", () => {
     expect(s6).not.toContain("입력한 내용이 암호화되지 않은 채");
 
     const s8 = text.slice(text.indexOf("8. 개인정보 보호책임자 및 문의"), text.indexOf("9. 시행일"));
+    // #113: the database isn't the only place (the copies and records of §3, the operator's backup
+    // file, which may go to a cloud service), so §8 points to §3 instead of saying "에만".
     expect(s8).toContain(
-      "이 서비스는 실행한 컴퓨터마다 따로 운영됩니다. 모임에서 노트북 한 대를 서버로 쓰는 경우처럼 누군가 자기 컴퓨터에서 이 서비스를 실행하면, 회원 정보와 심사 기록은 그 컴퓨터의 데이터베이스에만 저장되며 서비스는 이를 개발자나 제3자에게 보내지 않습니다(참가자가 직접 내려받는 기록 파일은 1항 참고). 서비스 개발자는 다른 사람이 실행한 서비스의 정보를 받지 않으므로 그 정보를 열람, 정정, 삭제할 수 없습니다.",
+      "이 서비스는 실행한 컴퓨터마다 따로 운영됩니다. 모임에서 노트북 한 대를 서버로 쓰는 경우처럼 누군가 자기 컴퓨터에서 이 서비스를 실행하면, 회원 정보와 심사 기록은 그 컴퓨터의 데이터베이스에 저장되며 서비스는 이를 개발자나 제3자에게 보내지 않습니다(참가자가 직접 내려받는 기록 파일은 1항, 그 컴퓨터에 남는 사본과 기록, 실행한 사람이 만들어 보관하는 백업 파일은 3항 참고). 서비스 개발자는 다른 사람이 실행한 서비스의 정보를 받지 않으므로 그 정보를 열람, 정정, 삭제할 수 없습니다.",
     );
+    expect(s8).not.toContain("데이터베이스에만 저장");
     expect(s8).toContain("운영자 및 개인정보 보호책임자: 지금 이용하는 이 서비스를 실행한 사람");
     expect(s8).toContain(
       "문의처: 위 운영자에게 요청해 주세요. 모임에서 이용한다면 서버로 쓰는 컴퓨터에서 이 서비스를 실행한 사람입니다.",
@@ -335,21 +339,10 @@ describe("account-deletion disclosure", () => {
     expect(text).toContain(
       "2026년 12월 16일: HTTPS로 서비스하는 설정(데스크톱 앱)에서 같은 Wi-Fi 안의 접속을 암호화하고 로그인 쿠키에 Secure를 설정함과 자체 서명 인증서의 경고와 지문 확인, HTTPS 접속에도 믿을 수 있는 네트워크와 비밀번호 재사용 주의 적용 추가",
     );
-    // #81 (2026-12-17): pre-migration copies, backup files, OS backups and uninstalling, in §3.
+    // #81 (2026-12-17): pre-migration copies, backup files, OS backups and uninstalling, in §3;
+    // reworded by #113 (the #113 test below pins each item as it reads now).
     const retention = text.slice(text.indexOf("3. 보유 기간 및 파기"), text.indexOf("4. 제3자 제공"));
-    expect(retention).toContain("계정을 삭제하거나 정보가 바뀌어도, 그 전에 만들어진 다음 사본에는 이전 정보가 남을 수 있습니다.");
-    expect(retention).toContain(
-      "업데이트 전 백업: 업데이트로 데이터베이스 구조가 바뀔 때, 바꾸기 전에 모든 회원의 정보가 든 데이터베이스 전체를 같은 데이터 폴더에 복사해 둡니다. 가장 최근 사본 하나만 남기며, 그 사본은 만든 지 14일이 지난 뒤 앱을 처음 실행할 때 삭제됩니다(데스크톱 앱 없이 실행하는 경우에는 서비스를 처음 실행할 때). 그때 지우지 못하면 다음 실행 때 다시 시도합니다.",
-    );
-    expect(retention).toContain(
-      "백업 파일: 데스크톱 앱의 \u201c백업 만들기\u201d로 만든 파일에는 만든 시점의 모든 회원 정보와 심사 기록이 들어 있으며, 서비스를 실행한 사람이 보관하고 직접 지울 때까지 남습니다. 서비스는 이 파일을 관리하거나 삭제하지 않습니다.",
-    );
-    expect(retention).toContain(
-      "운영체제의 백업: 서비스를 실행한 컴퓨터의 백업 기능(macOS의 Time Machine 등)이 데이터 폴더를 복사했다면, 그 사본은 그 백업 기능의 보관 기간을 따릅니다. 데스크톱 앱은 HTTPS 인증서 폴더를 Time Machine 백업에서 제외합니다.",
-    );
-    expect(retention).toContain(
-      "앱 삭제: 데스크톱 앱을 삭제해도 데이터 폴더(회원 정보와 심사 기록이 든 데이터베이스와 업데이트 전 백업)는 지워지지 않습니다. 정보를 모두 지우려면 서비스를 실행한 사람이 데이터 폴더를 직접 삭제해야 합니다.",
-    );
+    expect(retention).toContain("계정을 삭제하거나 정보가 바뀌어도, 그 전에 만들어진 다음 사본과 기록에는 이전 정보가 남을 수 있습니다.");
     expect(text).toContain(
       "2026년 12월 17일: 보유 기간에 업데이트 전 백업(가장 최근 사본 하나, 만든 지 14일이 지난 뒤 앱을 처음 실행할 때 삭제), 데스크톱 앱의 백업 파일(실행한 사람이 보관), 운영체제의 백업에 남는 사본, 앱을 삭제해도 데이터 폴더가 남음 추가",
     );
@@ -385,14 +378,106 @@ describe("account-deletion disclosure", () => {
     for (const wrong of ["복구할 수 없", "완전히 삭제", "디스크에서도", "흔적이 전혀", "0으로 덮어"]) expect(text).not.toContain(wrong);
   });
 
+  // #113: what the desktop app keeps in its app folder and what uninstalling leaves
+  // (desktop/src/constants.ts, paths.ts; desktop/src/privacy-copy.test.ts ties the names and the
+  // log's numbers to the code), where SQLite's temporary copy goes per OS, the log, the backup's
+  // work folder, Time Machine (tls/ and session-data/, run 51014138257), and the operator's backup
+  // in a synced folder, disclosed in §3, §4 and §8 alike (decision D1). The effective date is
+  // 2026-12-23, the day this version is written (domain/pipa.md), with its own history line.
+  it("/privacy §3, §4, §5 and §8 say where copies and records stay, the cloud backup included (#113)", () => {
+    const html = renderToStaticMarkup(<PrivacyPage />);
+    const text = textOf(html);
+    const s3 = text.slice(text.indexOf("3. 보유 기간 및 파기"), text.indexOf("4. 제3자 제공"));
+    expect(s3).toContain(
+      "회원 정보는 회원 탈퇴(계정 삭제) 시 데이터베이스에서 즉시 삭제하는 방식으로 파기합니다. 데이터베이스는 서비스를 실행한 컴퓨터에 있으며, 데스크톱 앱에서는 앱 폴더(macOS는 ~/Library/Application Support/BeerMockJudge, Windows는 %LOCALAPPDATA%\\BeerMockJudge) 안의 데이터 폴더(data)에 있습니다. 계정을 삭제하면 다음과 같이 처리됩니다.",
+    );
+    expect(s3).toContain(
+      "임시 파일이 만들어지는 곳: 저널은 데이터베이스 파일 옆에 만들어집니다. 정리(VACUUM)할 때는 데이터베이스 전체의 임시 사본도 만들었다가 지우는데, 그 사본은 macOS의 데스크톱 앱에서는 데이터 폴더 안의 sqlite-tmp 폴더에 만들어집니다. 앱은 서버를 시작할 때마다 이 폴더를 만들며, 서버가 실행되는 동안 이 폴더가 지워지면 다음 시작 때까지는 /var/tmp에 만들어집니다. Windows에서는 데스크톱 앱이든 아니든 그 계정의 임시 폴더(%TEMP% 등)에, 데스크톱 앱 없이 macOS나 Linux에서 실행하면 SQLITE_TMPDIR나 TMPDIR 환경 변수가 가리키는 폴더(둘 다 없으면 /var/tmp 등)에 만들어집니다.",
+    );
+    expect(s3).toContain("계정을 삭제하거나 정보가 바뀌어도, 그 전에 만들어진 다음 사본과 기록에는 이전 정보가 남을 수 있습니다.");
+    // The 14 days are read on that computer's clock at each start (domain/pipa.md).
+    expect(s3).toContain(
+      "업데이트 전 백업: 업데이트로 데이터베이스 구조가 바뀔 때, 바꾸기 전에 모든 회원의 정보가 든 데이터베이스 전체를 같은 데이터 폴더에 복사해 둡니다. 가장 최근 사본 하나만 남기며, 그 사본은 그 컴퓨터의 시계로 만든 지 14일이 지난 뒤 앱을 처음 실행할 때 삭제됩니다(데스크톱 앱 없이 실행하는 경우에는 서비스를 처음 실행할 때). 그 컴퓨터의 시계가 틀렸다면 그만큼 더 남을 수 있습니다. 그때 지우지 못하면 다음 실행 때 다시 시도합니다.",
+    );
+    const backupFile =
+      "백업 파일: 데스크톱 앱의 “백업 만들기”로 만든 파일에는 만든 시점의 모든 회원 정보와 심사 기록이 들어 있으며, 서비스를 실행한 사람이 고른 폴더에 저장되어 그 사람이 직접 지울 때까지 남습니다. 서비스는 이 파일을 관리하거나 삭제하지 않습니다. 고른 폴더가 iCloud Drive, OneDrive, Dropbox, Google Drive 같은 클라우드 저장 서비스와 동기화되는 폴더라면 이 파일은 그 클라우드 서비스에도 올라가 보관됩니다. 앱은 그런 폴더로 보이는 곳에 저장하기 전에 다시 묻고(기본 선택은 취소) 동기화되지 않는 폴더에 저장하도록 안내하지만, 실행한 사람은 그래도 저장할 수 있습니다. 폴더 경로로는 알아볼 수 없는 동기화(macOS의 데스크톱과 문서 폴더를 iCloud에 동기화하는 경우 등)는 묻지 않고 저장합니다. 클라우드에 올라간 파일은 실행한 사람이 동기화되는 폴더 밖으로 옮기고 그 클라우드 서비스의 휴지통과 이전 버전에서도 지워야 없어지며, 지울 수 없는 사본은 그 클라우드 서비스가 정한 보관 기간 동안 남습니다.";
+    const workFolder =
+      "백업 작업 폴더: “백업 만들기”는 백업 파일을 쓰는 동안 앱 폴더 안의 작업 폴더(이름이 .backup-work-로 시작)에 데이터베이스 전체의 사본을 잠시 만들고, 백업이 끝나거나 실패하면 지웁니다. 백업 도중 앱이 멈춰 남은 작업 폴더는 다음에 앱을 시작하거나 백업할 때 지우며, 그때도 지우지 못하면 그다음에 다시 시도합니다. 지우기만 할 뿐 덮어쓰지는 않습니다.";
+    const log =
+      "앱 로그: 데스크톱 앱은 문제를 알리는 데 쓰는 로그 파일(앱 폴더의 logs/main.log)에 서버의 출력과 앱의 동작을 기록합니다. 홈 폴더의 경로는 ~로 바꿔 적지만, 서버의 오류 메시지에는 회원이 입력한 내용 등 회원 정보가 들어갈 수 있습니다. 로그 파일이 1MB가 되면 새 파일로 넘어가며 최근 파일 3개만 남기고 더 오래된 파일은 지웁니다(덮어쓰지는 않습니다). 그래서 로그에 적힌 내용은 나중에 쌓이는 기록에 밀려 이 3개 파일에서 빠질 때까지 남으며, 그 기간은 기록이 쌓이는 속도에 따라 달라 정해져 있지 않습니다. 계정을 삭제하거나 앱을 삭제해도 로그는 지워지지 않습니다. 앱은 로그를 다른 사람에게 보내기 전에 열어 확인하고 회원 정보를 가리라고 안내합니다.";
+    const osBackup =
+      "운영체제의 백업: 서비스를 실행한 컴퓨터의 백업 기능(macOS의 Time Machine 등)이 앱 폴더나 데이터베이스를 복사했다면, 그 사본은 그 백업 기능의 보관 기간을 따릅니다. 데스크톱 앱은 실행할 때마다 HTTPS 인증서 폴더(tls)와 로그인 쿠키가 든 폴더(session-data)를 Time Machine 백업에서 제외하지만, 데이터 폴더와 로그는 제외하지 않습니다. 다른 백업 도구나 Windows의 백업은 이 두 폴더도 복사할 수 있습니다.";
+    const uninstall =
+      "앱 삭제: 데스크톱 앱을 삭제해도 앱 폴더와 그 안의 파일은 지워지지 않습니다. 데이터 폴더(data: 회원 정보와 심사 기록이 든 데이터베이스와 업데이트 전 백업, SQLite의 임시 폴더 sqlite-tmp), HTTPS 인증서 폴더(tls: 인증서와 개인 키), 로그 폴더(logs), 로그인 쿠키가 든 폴더(session-data: 이 컴퓨터의 앱 창에서 로그인한 계정의 쿠키가 암호화되지 않은 채 들어 있으며, 로그아웃하거나 계정을 삭제하거나 로그인한 지 30일이 지날 때까지 로그인에 쓰일 수 있음), 설정 파일(settings.json)과 백업 도중 남은 작업 폴더(.backup-work-…)가 모두 그대로 남습니다. 정보를 모두 지우려면 서비스를 실행한 사람이 앱 폴더 전체를 직접 삭제해야 합니다.";
+    for (const item of [backupFile, workFolder, log, osBackup, uninstall]) expect(s3).toContain(item);
+    // The session cookie's 30 days in the uninstall item are SESSION_TTL_MS, as §6's are.
+    expect(SESSION_TTL_MS / (24 * 60 * 60 * 1000)).toBe(30);
+    // Retention the service doesn't set is worded by its event, never as a number of days.
+    for (const item of [backupFile, log]) expect(item).not.toMatch(/[0-9]+ ?일/);
+
+    const s4 = text.slice(text.indexOf("4. 제3자 제공 및 처리 위탁"), text.indexOf("5. 정보주체의 권리"));
+    expect(s4).toContain(
+      "서비스는 개인정보를 제3자에게 제공하거나 처리를 위탁하지 않습니다. 다만 서비스를 실행한 사람이 데스크톱 앱의 백업 파일을 클라우드 저장 서비스와 동기화되는 폴더에 저장하면, 모든 회원의 정보가 든 그 파일이 그 클라우드 서비스에 보관됩니다(3항의 “백업 파일” 참고).",
+    );
+    const s5 = text.slice(text.indexOf("5. 정보주체의 권리"), text.indexOf("6. 개인정보의 안전성 확보조치"));
+    expect(s5).toContain(
+      "삭제(회원 탈퇴): 로그인 후 내 계정 페이지에서 비밀번호를 다시 입력하면 계정을 즉시 삭제할 수 있습니다. 삭제한 뒤에도 정보가 한동안 남을 수 있는 사본과 기록은 3항에 적혀 있습니다.",
+    );
+
+    expect(text).toContain("이 개인정보 처리방침은 2026년 12월 23일부터 시행합니다.");
+    expect(text).toContain(
+      "2026년 12월 23일: 보유 기간에 데스크톱 앱의 앱 폴더와 임시 파일이 만들어지는 곳, 업데이트 전 백업의 14일은 그 컴퓨터의 시계로 셈, 백업 파일을 클라우드와 동기화되는 폴더에 저장하면 그 클라우드 서비스에 보관됨(4항과 8항에도 안내), 백업 작업 폴더, 앱 로그(회원 정보가 들어갈 수 있고 계정이나 앱을 삭제해도 남음), Time Machine에서 제외하는 폴더(인증서 폴더와 로그인 쿠키가 든 폴더), 앱을 삭제해도 앱 폴더 전체가 남음 추가",
+    );
+    // #93's line of 2026-12-22 stays as it was: one history line per effective date.
+    expect(text).toContain(
+      "2026년 12월 22일: 계정을 삭제하면 삭제하는 정보를 데이터베이스 파일 안에서 덮어써 지우고(덮어쓰지 못하면 정리로 없앰) 파일 전체를 다시 정리함(앞선 정리 뒤 1분이 지나지 않았으면 1분 뒤에 정리, 정리하지 못하면 다음 계정 삭제 때나 데스크톱 앱을 시작할 때 다시 정리, 임시 파일과 저장 장치 내부의 이전 기록은 제외) 추가",
+    );
+    expect(text.split("2026년 12월 22일:")).toHaveLength(2);
+    expect(text.split("2026년 12월 23일:")).toHaveLength(2);
+
+    for (const wrong of [
+      // Chromium keeps the cookie at session-data/'s top on macOS, in its Network/ only on Windows (#112).
+      "Network",
+      // The app folder's name before #100.
+      "MaekjuNote",
+      "맥주 노트",
+      // §8 before #113: the database is not the only place (§3), and not "only on that computer".
+      "데이터베이스에만 저장되며",
+      // §3 before #113: the data folder alone, and Time Machine excluding the certificate folder only.
+      "데이터 폴더를 직접 삭제",
+      "HTTPS 인증서 폴더를 Time Machine 백업에서 제외합니다",
+      "서비스를 실행한 사람이 보관하고 직접 지울 때까지",
+    ]) {
+      expect(text).not.toContain(wrong);
+    }
+    // §4 must never stand as a bare "no outsourcing" again: the cloud backup sentence follows it.
+    expect(s4).not.toMatch(/처리를 위탁하지 않습니다\.\s*$/);
+  });
+
   it("the sign-up notice says what is deleted and what stays, with no blanket promise", async () => {
     getCurrentUser.mockResolvedValue(null);
-    const text = textOf(renderToStaticMarkup(await (SignupPage as Page)({ searchParams: Promise.resolve({}) })));
+    const html = renderToStaticMarkup(await (SignupPage as Page)({ searchParams: Promise.resolve({}) }));
+    const text = textOf(html);
     expect(text).toContain(
       "계정을 삭제하면 이 정보와 심사 방 참가 기록, 작성한 채점표와 수정 이력, 첨삭, 가져온 기록이 즉시 파기되며, 나나 같은 방 참가자가 이미 내려받은 기록 파일(내 아이디와 채점표, 첨삭이 들어 있을 수 있음)은 삭제되지 않습니다. 그런 파일을 다른 회원이 이 서비스에 가져온 기록도 그 회원이 계정을 삭제할 때까지 남습니다. 다만 " +
         KEPT_TEXT_SUMMARY,
     );
+    // #113: "즉시 파기" points to /privacy §3, where the copies and records that stay are listed.
+    expect(text).toContain(KEPT_TEXT_SUMMARY + " 삭제한 정보가 백업이나 로그 등에 한동안 남을 수 있는 경우는 개인정보 처리방침 3항에 적혀 있습니다.");
+    expect(html).toMatch(/<a\b[^>]*href="\/privacy"[^>]*>개인정보 처리방침<\/a>/);
     for (const wrong of WRONG_DELETION_CLAIMS) expect(text).not.toContain(wrong);
+  });
+
+  it("/account's 즉시 points to /privacy §3, next to the deletion items (#113)", async () => {
+    getCurrentUser.mockResolvedValue({ id: "u1", username: "brewer" });
+    const html = renderToStaticMarkup(await (AccountPage as () => Promise<React.ReactElement>)());
+    const text = textOf(html);
+    expect(text).toContain(
+      "계정 삭제는 즉시 처리되며 되돌릴 수 없습니다. 삭제한 정보가 백업이나 로그 등에 한동안 남을 수 있는 경우는 개인정보 처리방침 3항에 적혀 있습니다.",
+    );
+    expect(html).toMatch(/<a\b[^>]*href="\/privacy"[^>]*>개인정보 처리방침<\/a>/);
+    // Before the password field, with the deletion items.
+    expect(html.indexOf("3항에 적혀 있습니다")).toBeLessThan(html.indexOf('name="password"'));
   });
 });
 

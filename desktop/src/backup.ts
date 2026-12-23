@@ -38,8 +38,15 @@ export function backupFileName(now: Date): string {
 const BACKUP_CONTENTS = "백업 파일에는 모든 회원의 계정(비밀번호 해시 포함)과 심사 기록이 들어 있습니다.";
 const BACKUP_KEEPING = "다른 사람에게 주지 말고 안전한 곳에 보관하세요. 이 파일은 맥주 모의 심사가 관리하거나 삭제하지 않으며, 필요 없어지면 직접 삭제해야 합니다.";
 
-/** Why a synced folder is the wrong place: /privacy §4 and §8 tell members their data stays on this computer. */
-const STAYS_HERE_PROMISE = "회원에게는 정보가 이 컴퓨터에만 저장된다고 안내되어 있으니";
+/**
+ * Why a synced folder is the wrong place: /privacy §8 tells members their
+ * data is stored in this computer's database. §3 ("백업 파일") and §4 also
+ * tell them that a backup saved in a synced folder goes to that service, so
+ * saving there anyway is disclosed, not forbidden (decision 2026-12-22, #113
+ * D1), but it still takes every member's data off this computer. Never "이
+ * 컴퓨터에만": /privacy no longer says "only".
+ */
+const STAYS_HERE_PROMISE = "회원에게는 정보가 이 컴퓨터에 저장된다고 안내되어 있으니";
 
 /** The answer to `cloudSyncConfirm` that writes the backup anyway; any other answer cancels. */
 export const CLOUD_PROCEED = 1;
@@ -156,8 +163,11 @@ export type WriteBackupHooks = { afterReserve?(): void };
 /**
  * Writes a copy of the stopped database to `target`:
  * - with `VACUUM INTO`, which writes live pages only. A file copy would carry
- *   deleted members' rows in free pages: the server's SQLite (Prisma's
- *   engine) has no SECURE_DELETE, and nothing vacuums the live database;
+ *   whatever the live file's free space holds: deleted or replaced rows stay
+ *   there until the next VACUUM. An account deletion overwrites its own rows
+ *   (`secure_delete`) and asks for one, and the standalone server VACUUMs at
+ *   every start (#93), but other deletes and edits, and a VACUUM that failed
+ *   or was cut off, leave bytes there until the next one;
  * - into a file this call creates with O_EXCL, mode 0600 (owner only, outside
  *   Windows), and keeps open: SQLite never opens `target`. `VACUUM INTO`
  *   writes into a fresh file in a private folder this call makes in `workDir`
