@@ -9,6 +9,10 @@
 //   3. next/dist/compiled/**/LICENSE*;
 //   4. the Prisma query engine in the bundle;
 //   5. the npm packages esbuild inlined into the desktop main (build/main.meta.json).
+// The app's own licence (the repo root's LICENSE) comes first, before the
+// sorted sections, so the packaged app carries it too (#113). It rides in
+// this file rather than as a file of its own, since dist.test.ts pins
+// extraResources exactly.
 // Electron's and Chromium's licences are electron-builder's
 // LICENSE.electron.txt and LICENSES.chromium.html, which the packaging check
 // asserts.
@@ -33,8 +37,8 @@ import {
 
 export const NOTICES_HEADER = `맥주 모의 심사 오픈소스 라이선스 / Third-party notices
 
-맥주 모의 심사에는 아래의 오픈소스 소프트웨어가 들어 있습니다. 각 항목의 라이선스 원문을 그대로 싣습니다.
-This app includes the third-party software below, each with its licence text as published.
+첫 항목은 맥주 모의 심사 자체의 라이선스이고, 이어서 앱에 들어 있는 오픈소스 소프트웨어를 각 라이선스 원문과 함께 그대로 싣습니다.
+The app's own licence comes first; then the third-party software it includes, each with its licence text as published.
 
 Electron과 Chromium의 라이선스는 앱 폴더의 LICENSE.electron.txt와 LICENSES.chromium.html에 있습니다.
 Electron's and Chromium's licences are LICENSE.electron.txt and LICENSES.chromium.html in the app's folder.
@@ -201,9 +205,32 @@ export function collectNotices(input: NoticesInput): Section[] {
   return [...sections.values()];
 }
 
+/**
+ * The app's own licence (#113): the repo root's LICENSE, verbatim, under the
+ * root package.json's `license`. Fail-closed like the rest: no LICENSE, no
+ * licence field, or a text that isn't that licence throws.
+ */
+export function appLicence(root: string): Section {
+  const file = path.join(root, "LICENSE");
+  const manifest = path.join(root, "package.json");
+  const problems: string[] = [];
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  if (!text.trim()) problems.push("the app's own LICENSE: missing or empty at the repo root");
+  const pkg = existsSync(manifest) ? readJson(manifest) : {};
+  const licence = licenceOf(pkg.license, pkg.licenses);
+  if (!licence) problems.push("the app's own licence: no `license` in the root package.json");
+  else if (text.trim() && classifyLicenceText(text) !== licence) {
+    problems.push(`the app's own LICENSE: not the ${licence} text the root package.json names`);
+  }
+  if (problems.length) throw new Error(`THIRD_PARTY_NOTICES.txt not written:\n  ${problems.join("\n  ")}`);
+  return { title: `맥주 모의 심사 / This app (${String(pkg.name)}@${String(pkg.version)})`, licence, texts: [{ file: "LICENSE", text }] };
+}
+
+/** Writes the file; returns the number of third-party sections (the app's own licence aside). */
 export function writeNotices(input: NoticesInput, out: string): number {
+  const own = appLicence(input.root);
   const sections = collectNotices(input);
-  writeFileSync(out, renderNotices(sections, NOTICES_HEADER));
+  writeFileSync(out, renderNotices(sections, NOTICES_HEADER, own));
   return sections.length;
 }
 

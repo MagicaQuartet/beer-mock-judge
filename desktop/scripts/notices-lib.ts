@@ -118,11 +118,14 @@ export type Section = { title: string; licence: string; texts: Array<{ file: str
 
 const RULE = "=".repeat(78);
 
-/** The file: a header, then one section per package, sorted, licence texts verbatim. */
-export function renderNotices(sections: Section[], header: string): string {
+/**
+ * The file: a header, the app's own licence if given (first, outside the
+ * sort), then one section per package, sorted, licence texts verbatim.
+ */
+export function renderNotices(sections: Section[], header: string, own?: Section): string {
   const sorted = [...sections].sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
   const parts = [header.trimEnd(), ""];
-  for (const section of sorted) {
+  for (const section of own ? [own, ...sorted] : sorted) {
     parts.push(RULE, `${section.title}`, `Licence: ${section.licence}`);
     if (section.note) parts.push(`Note: ${section.note}`);
     for (const { file, text } of section.texts) parts.push("", `--- ${file} ---`, text.replace(/\r\n/g, "\n").trimEnd());

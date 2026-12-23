@@ -3,7 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { classifyLicenceText, isLicenceFile, isNoticeFile, licenceAllowed, licenceOf, packageNameOf, productionClosure, renderNotices } from "./notices-lib";
-import { collectNotices, writeNotices } from "./third-party-notices";
+import { appLicence, collectNotices, NOTICES_HEADER, writeNotices } from "./third-party-notices";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
+const REPO_LICENSE = readFileSync(path.join(REPO_ROOT, "LICENSE"), "utf8");
+const REPO_PACKAGE = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as { license: string };
 
 const MIT = "MIT License\n\nCopyright (c) X\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software";
 const APACHE = "                                 Apache License\n                           Version 2.0, January 2004\n";
@@ -104,6 +108,9 @@ describe("collectNotices", () => {
 
   beforeEach(() => {
     root = mkdtempSync(path.join(os.tmpdir(), "notices-"));
+    // The app's own licence: the repo's real LICENSE and root package.json fields (#113).
+    write("LICENSE", REPO_LICENSE);
+    write("package.json", JSON.stringify({ name: "beer-mock-judge", version: "0.1.0", license: REPO_PACKAGE.license }));
     lock({ "node_modules/a": { version: "1.0.0", license: "MIT" }, "node_modules/next": { version: "15.0.0", license: "MIT" }, "node_modules/opt": { version: "1.0.0", optional: true } });
     pkg("node_modules/a", "a", "1.0.0", "MIT");
     pkg("node_modules/next", "next", "15.0.0", "MIT");
@@ -130,6 +137,33 @@ describe("collectNotices", () => {
     writeNotices(input(), out);
     expect(readFileSync(out, "utf8")).toContain("Apache License");
     expect(readFileSync(out, "utf8")).not.toContain(root);
+  });
+
+  // #113: the app ships its own licence in the same file, first, verbatim.
+  it("puts the app's own LICENSE first, verbatim, and doesn't count it as a third-party section", () => {
+    expect(REPO_PACKAGE.license).toBe("MIT");
+    expect(REPO_LICENSE).toContain("MIT License");
+    expect(REPO_LICENSE).toContain("Copyright (c) 2026 MagicaQuartet");
+    const out = path.join(root, "out.txt");
+    const count = writeNotices(input(), out);
+    expect(count).toBe(collectNotices(input()).length);
+    const text = readFileSync(out, "utf8");
+    expect(text.startsWith(NOTICES_HEADER)).toBe(true);
+    expect(text).toContain(`맥주 모의 심사 / This app (beer-mock-judge@0.1.0)\nLicence: MIT\n\n--- LICENSE ---\n${REPO_LICENSE.trimEnd()}\n`);
+    // Before every third-party section, though "a@1.0.0" would sort first.
+    expect(text.indexOf("Copyright (c) 2026 MagicaQuartet")).toBeLessThan(text.indexOf("a@1.0.0"));
+    expect(NOTICES_HEADER).toContain("첫 항목은 맥주 모의 심사 자체의 라이선스");
+  });
+
+  it("fails closed without the app's own LICENSE, its licence field, or with a text that isn't that licence", () => {
+    rmSync(path.join(root, "LICENSE"));
+    expect(() => appLicence(root)).toThrow("the app's own LICENSE: missing or empty at the repo root");
+    expect(() => writeNotices(input(), path.join(root, "out.txt"))).toThrow("THIRD_PARTY_NOTICES.txt not written");
+    write("LICENSE", APACHE);
+    expect(() => appLicence(root)).toThrow("not the MIT text the root package.json names");
+    write("LICENSE", REPO_LICENSE);
+    write("package.json", JSON.stringify({ name: "beer-mock-judge", version: "0.1.0" }));
+    expect(() => appLicence(root)).toThrow("no `license` in the root package.json");
   });
 
   it("fails closed on a package with no licence text", () => {
