@@ -6,22 +6,32 @@ job runs on a pull request labelled `desktop:package`, or by hand. They run
 Electron, so agents never run them on the developer's machine: no npm
 Electron, no packaged app, no installed app.
 
-Every driver prints one `PASS` or `FAIL` line per check and exits 1 if any
-check failed. A check fails closed:
+Every driver prints one `PASS` or `FAIL` line per check, or `SKIP` for a
+check whose control or precondition failed, and exits 1 if any check failed.
+A check fails closed:
 
 - what it couldn't read or wait for (no report, no SDDL, a timeout, a copy
   that came out incomplete) counts as a failure, never as a pass;
 - a check that a thing did *not* happen counts only when what would make it
   happen ran: the refused launch must have exited `SMOKE_DIR_REFUSED_EXIT`
   before "the real folder was left as it was" passes, and the exit 21 launch
-  must have quit with 0 before "the planted file is left byte for byte"
-  passes;
-- three such checks also have a control in the same job that shows the thing
-  *does* happen without the fix: the spellcheck download
-  (`spellcheck-control.mjs`), the ACL (a folder granted Everyone) and the WOF
-  reparse points (`fsutil`). The others have none: no `ERR_ACCESS_DENIED`
-  under `--permission`, no VACUUM error in a start's summary, no Node in the
-  page, and nothing beside the planted database file;
+  must have quit with 0, with the app seeing exit 21, before "the planted file
+  is left byte for byte" counts;
+- a check that depends on a control or a precondition is checked after it,
+  and is a `SKIP`, never a `PASS`, when that failed (the control's own `FAIL`
+  counts, and the app's report isn't ok with a skip in it). The controls that
+  show the thing *does* happen without the fix: the spellcheck download
+  (`spellcheck-control.mjs`, run before the in-app smoke, which reads its
+  result), the ACL (a folder granted Everyone), the WOF files (`fsutil` shows
+  the WOF tag on each), Time Machine (`logs/` has no attribute of its own) and
+  the backup refusals (each protected folder refused). The preconditions: the
+  pinned HTTPS GET on PORT before "plain HTTP gets no answer", a ready start
+  before its "no `ERR_ACCESS_DENIED`", the second launch having run before
+  "one launch line", and the system browser getting the address before
+  "external navigation stays out of the window". With no control: no
+  `ERR_ACCESS_DENIED` under `--permission`, no VACUUM error in a start's
+  summary, no Node in the page, nothing beside the planted database file, and
+  the blocked loopback and `file:` navigations;
 - a failure the smoke provokes is named before it is provoked, keyed by its
   exit and used once. Any other failure fails the run, and so does a named one
   that never comes (`FailureLedger` in `src/smoke-checks.ts`, unit-tested);
@@ -31,7 +41,9 @@ check failed. A check fails closed:
 
 The drivers remove only folders inside `RUNNER_TEMP` or the temporary folder,
 never the home folder or one holding it (`scratchRemovalProblem`), checked
-before anything runs. They copy folders through Node's JS walk
+before anything runs. The one exception is the WOF copy's folder,
+`bmj-wof-check` right under the real `%LOCALAPPDATA%` (`wofCheckFolder`),
+that folder exactly and only on a runner (`RUNNER_TEMP` set). They copy folders through Node's JS walk
 (`copyFolderProblems`): Node 22.24.0's native folder copy writes a non-ASCII
 destination to a mis-encoded sibling on Windows (`gotchas/tooling.md`).
 
@@ -55,7 +67,7 @@ space, under the temporary folder on macOS and under the account's real
 - a preflight: the binary runs as Node, also under the permission flags;
 - the ready line, `/` and `/styles` on `local`;
 - a pinned HTTPS GET on PORT with the ready line's fingerprint;
-- an empty reply to plain HTTP on PORT;
+- an empty reply to plain HTTP on PORT, once the pinned HTTPS GET answered;
 - the TLS files:
   - on macOS, the TLS folder is 0700 and the key 0600;
   - on Windows, the TLS folder's and `key.pem`'s ACL lets in only SYSTEM,
@@ -63,8 +75,8 @@ space, under the temporary folder on macOS and under the account's real
     by `daclProblems` in `src/smoke-checks.ts` on the full SIDs Windows reads
     from `(Get-Acl).Sddl` (`RawSecurityDescriptor`): SDDL writes the runner's
     account, the built-in Administrator, as the alias `LA`, owner included.
-    The control is a folder granted Everyone with `icacls`, which must be
-    flagged;
+    The control, checked first, is a folder granted Everyone with `icacls`,
+    which must be flagged;
 - a response under way that finishes across an IPC stop, and the stop exits 0;
 - a second start that reuses the certificate;
 - these exits reach the parent:
@@ -77,18 +89,26 @@ space, under the temporary folder on macOS and under the account's real
   - 24: a file in place of the TLS folder;
 - on Windows, a start from a copy of the bundle with WOF-compressed files in
   `public/` and `.next/static/` (`compact /exe:xpress4k`, as CompactOS does;
-  OneDrive's files on demand are reparse points too). The copy must hold
-  `server-entry.js`, `server.js` and `.next/static/` and every entry of the
-  bundle. The control is `fsutil reparsepoint query`, which must show the WOF
-  tag on each file first. The start must be ready (not exit 24) and serve
-  those files unchanged. The packaged bundle itself is never changed;
-- no `ERR_ACCESS_DENIED` under `--permission`.
+  OneDrive's files on demand are reparse points too). The copy is at an ASCII
+  path on the volume an install lives on: `%LOCALAPPDATA%\bmj-wof-check\server`
+  (the real path). It must hold `server-entry.js`, `server.js` and
+  `.next/static/` and every entry of the bundle. The control is
+  `fsutil reparsepoint query`, which must show the WOF tag (0x80000017) on
+  every file (`wofFileProblems`); its detail holds compact's and fsutil's
+  output and the volume's file system (`fsutil fsinfo volumeinfo`), and a
+  line before it gives the runner's work drive's file system. When the
+  control fails, its `FAIL` says the runner made no WOF file, and the start,
+  its served files, its stop and its `ERR_ACCESS_DENIED` check are skipped.
+  Otherwise the start must be ready (not exit 24) and serve those files
+  unchanged. The packaged bundle itself is never changed;
+- no `ERR_ACCESS_DENIED` under `--permission`, for each start that was ready.
 
 ## `run-app.mjs`
 
 ```
 node smoke/run-app.mjs --app <packaged executable> --dir <absolute folder> [--timeout <s>]
-                       [--profile <absolute folder>] [--lang <code>] [--refusal-dir <absolute folder>]
+                       [--profile <absolute folder>] [--lang <code> --spellcheck-control <its JSON>]
+                       [--refusal-dir <absolute folder>]
 ```
 
 It launches the packaged app with `BEER_MOCK_JUDGE_SMOKE_DIR=<dir>`. The app
@@ -99,7 +119,8 @@ runs `src/smoke.ts` (below) in its real window. The driver itself checks:
   `SMOKE_DIR_REFUSED_EXIT`, and the real folder is left as it was (only when
   that launch was refused);
 - a second launch on the same data, sent as soon as the first wrote its log's
-  first line, quits by itself with 0 and never reaches `main()`;
+  first line, quits by itself with 0 and never reaches `main()` (one launch
+  line in the log, a `SKIP` when the second launch never ran);
 - the app quits by itself with 0, and its report has no failure, ran to its
   last step (`completed: true`) and says ok. With `--lang`, the report must
   hold the `with --lang=<code> …` check;
@@ -120,7 +141,10 @@ On Windows CI it runs with the options below.
     `~` check to say anything. Without it, the runner's `D:\a\_temp` is
     outside the home folder and `%LOCALAPPDATA%`.
 - `--lang ko`: Chromium's `--lang`. The locale picks the spellcheck dictionary
-  a session queues, and Windows downloads a missing one.
+  a session queues, and Windows downloads a missing one. It needs
+  `--spellcheck-control`, the JSON `spellcheck-control.mjs` wrote: the driver
+  checks that it shows a download (`spellcheckControlProblem`), and the app's
+  `with --lang=…` check is a `SKIP` when it doesn't.
 - `--refusal-dir`: one more launch on a fresh smoke folder with two files in
   it:
   - a file that isn't a database, planted as the database;
@@ -128,7 +152,8 @@ On Windows CI it runs with the options below.
     21, the refusals whose dialog offers 종료 alone).
 
   The app must show exit 21's dialog and log line, answer 종료, and quit by
-  itself with 0. The file must be left byte for byte. The driver kills this
+  itself with 0. The file must be left byte for byte (a `SKIP` unless the app
+  saw exit 21). The driver kills this
   launch after 180 s; the app's own watchdog for a planted failure ends it
   after 120 s, so the app writes the report first.
 
@@ -220,7 +245,8 @@ app's quiet comes from that one call rather than something else in it.
 It empties `--dir` first, so it takes only a folder inside `RUNNER_TEMP` or
 the temporary folder that is empty or holds its own
 `spellcheck-control-main.cjs`. It loads `build/smoke-lib.js`, so it runs
-after the build.
+after the build, and before the in-app smoke, whose driver reads its
+`spellcheck-control.json`.
 
 ## `mac-launch-probe.mjs`
 
