@@ -116,7 +116,7 @@ export async function deleteAccount(
     return { fieldErrors: { password: "비밀번호가 올바르지 않습니다." } };
   }
 
-  // One transaction: room cleanup (rooms.md "Account deletion"), then the user
+  // One transaction: room cleanup (rooms/account-deletion.md), then the user
   // row via deleteMany (idempotent under a double submit). Sessions and
   // participations cascade; Room.headUserId is SetNull.
   const deletion = await deleteUserAccount(db, user.id);

@@ -777,7 +777,7 @@ describe("joinRoom", () => {
 
 // ---------------------------------------------------------------------------
 // The room-status guard must be the write itself, never an earlier read
-// (rooms.md "Authorization"). Each test feeds the action a stale read that says
+// (rooms/authorization.md). Each test feeds the action a stale read that says
 // the action is allowed, while the DB says it isn't: only the conditional write
 // can refuse. Overrides are cleared after every test.
 

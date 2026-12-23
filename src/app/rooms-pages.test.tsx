@@ -914,7 +914,8 @@ describe("/ (home)", () => {
   });
 });
 
-// #14: the viewer's own sheets across rooms (rooms.md: the /history exception).
+// #14: the viewer's own sheets across rooms (the /history exception in
+// rooms/authorization.md).
 describe("/history", () => {
   it("sends a logged-out visitor to login and back", async () => {
     expect(await outcome(HistoryPage())).toEqual({ redirect: "/login?next=%2Fhistory" });

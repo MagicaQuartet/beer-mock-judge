@@ -5,7 +5,7 @@ import { contentOf, SHEET_CONTENT_SELECT } from "@/lib/judging/sheet";
 import { canViewCritiques, canViewSheet, visibleEntryResults } from "@/lib/rooms/visibility";
 import type { CritiqueView, EntryView, RoomView, SheetView } from "@/lib/rooms/view";
 
-// The loader for /history/archive/[id] (#36; rooms.md "/history exception").
+// The loader for /history/archive/[id] (#36; rooms/authorization.md).
 // An imported session is private to the user who imported it: the one guard
 // is `where: { id, userId }`, so any other id (someone else's archive, a live
 // room id, garbage) is the same null → 404. It never goes through

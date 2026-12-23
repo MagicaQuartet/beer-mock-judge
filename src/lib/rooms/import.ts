@@ -419,7 +419,7 @@ function stampBytes(at: Date | null): number {
  * had none then), so their sheets' default `critiqueBytes` ("[]", the
  * migration's DEFAULT 2) is already exact. The sizes are in the current file
  * version: a format change must re-measure every stored row
- * (invariants/rooms.md).
+ * (invariants/rooms/history.md).
  */
 async function measureExportBytes(tx: ImportTx, sessionId: string): Promise<number> {
   const row = await tx.archivedSession.findUniqueOrThrow({ where: { id: sessionId }, select: ARCHIVE_SELECT });

@@ -4,7 +4,7 @@ import { createTestDb } from "@/test/sqlite";
 import { makeRoom, makeSheet, makeUser, resetRooms, seedTestStyles } from "@/test/rooms";
 import { maybeReveal } from "./reveal";
 
-// maybeReveal against real SQLite (rooms.md "Sheet integrity"): it counts the
+// maybeReveal against real SQLite (rooms/sheets.md): it counts the
 // room's Participant rows, and a participant with no sheet is unsubmitted.
 
 let db: PrismaClient;

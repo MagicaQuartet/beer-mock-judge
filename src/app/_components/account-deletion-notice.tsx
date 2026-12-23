@@ -4,7 +4,7 @@ import { DELETED_USER_LABEL } from "@/lib/rooms/status";
 // deleted head leaves behind. Used by /privacy §1 and §3, the /account
 // deletion confirmation and the sign-up notice; every one of those has a render
 // test. It must match deleteUserAccount (src/lib/rooms/account-deletion.ts)
-// exactly (rooms.md "Account deletion").
+// exactly (rooms/account-deletion.md).
 //
 // Two sites still carry inline copy next to these constants: the sign-up
 // notice's "이 정보와 심사 방 참가 기록, 작성한 채점표와 수정 이력, 첨삭, 가져온 기록이
@@ -44,7 +44,7 @@ export const KEPT_ROOM_TEXT_SUMMARY = `다른 참가자가 있는 심사 방에�
  * exported rooms I was in) are outside the service and are not deleted; since
  * #47 they can hold my critiques too. Such a file imported here by another
  * member is that member's archive: it keeps my username and text until they
- * delete their account (rooms.md "Account deletion" item 7, PR #49).
+ * delete their account (rooms/account-deletion.md, PR #49).
  */
 export const ARCHIVE_DELETION_NOTICE =
   "가져온 기록도 함께 삭제되며, 나나 같은 방 참가자가 이미 내려받은 파일(내 아이디와 채점표, 첨삭이 들어 있을 수 있음)은 삭제되지 않습니다. 그런 파일을 다른 회원이 이 서비스에 가져온 기록도 그 회원이 계정을 삭제할 때까지 남습니다.";

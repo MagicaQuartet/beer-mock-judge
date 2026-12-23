@@ -240,7 +240,7 @@ describe("only the author writes a sheet", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Room- and entry-status guards (rooms.md guard table).
+// Room- and entry-status guards (the guard table in rooms/authorization.md).
 
 describe("status guards", () => {
   const draftOrSubmit: [string, Action][] = [

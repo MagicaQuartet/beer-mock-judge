@@ -7,7 +7,7 @@ import { idSchema } from "@/lib/rooms/validation";
 
 export { findParticipant };
 
-// Room authorization for server actions (rooms.md "Authorization"). Pages
+// Room authorization for server actions (rooms/authorization.md). Pages
 // authorize through getRoomView (src/lib/rooms/view.ts); both use
 // findParticipant. The acting user comes from the session only; the room id
 // is untrusted and is resolved against the caller's own Participant row.

@@ -25,7 +25,7 @@ export type ParticipantRole = (typeof PARTICIPANT_ROLE)[keyof typeof PARTICIPANT
  * CLOSED and TERMINATED rooms are final: no status leaves them, and the poller
  * stops there. Not a write guard: a CLOSED room still takes critiques
  * (`saveCritique`, #43, whose lockRoom write is the guard), so a CLOSED page
- * can change without polling (rooms.md "Authorization").
+ * can change without polling (rooms/authorization.md).
  */
 export function isFinalRoomStatus(status: string): boolean {
   return status === ROOM_STATUS.CLOSED || status === ROOM_STATUS.TERMINATED;

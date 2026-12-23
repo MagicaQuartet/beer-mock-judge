@@ -18,7 +18,7 @@ function decodeParam(raw: string): string | null {
   }
 }
 
-// GET only shows a preview; joining is the POST action (rooms.md "Invite join").
+// GET only shows a preview; joining is the POST action (rooms/invite.md).
 // The code is a bearer secret: Referrer-Policy is set in next.config.ts, and
 // app code never logs it.
 export default async function JoinPage({ params }: { params: Promise<{ code: string }> }) {

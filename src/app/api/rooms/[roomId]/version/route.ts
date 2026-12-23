@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { findParticipant } from "@/lib/rooms/participant";
 
 // Polled by RoomPoller. Participant-only, never cached, and carries no sheet
-// data: just { version, status } (rooms.md "Visibility"). GET only, so it
+// data: just { version, status } (rooms/visibility.md). GET only, so it
 // needs no Origin check (auth.md "CSRF").
 
 const NO_STORE = { "Cache-Control": "no-store" };

@@ -3,8 +3,8 @@ import type { FormState } from "@/lib/form";
 import { idSchema } from "@/lib/rooms/validation";
 import { cleanUserText, codePointLength, hasVisibleText } from "@/lib/text";
 
-// Consensus and ranking rules (#13; rooms.md "Sheet integrity and input
-// bounds"). The DB has no limits; this schema is the only cap.
+// Consensus and ranking rules (#13; rooms/sheets.md). The DB has no limits;
+// this schema is the only cap.
 
 /** D9: the consensus score is an integer from 13 to 50 (our product choice). */
 export const CONSENSUS_MIN = 13;

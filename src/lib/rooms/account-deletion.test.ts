@@ -6,7 +6,7 @@ import { type DbOverrides, withOverrides } from "@/test/db-overrides";
 import { createTestDb } from "@/test/sqlite";
 import { makeCritique, makeRoom, makeSheet, makeUser, resetRooms, roomSnapshot, seedTestStyles } from "@/test/rooms";
 
-// The account-deletion room cleanup (rooms.md "Account deletion", steps 1-7)
+// The account-deletion room cleanup (rooms/account-deletion.md, steps 1-7)
 // against real SQLite: cascades, SetNull and the transaction are DB behaviour.
 
 vi.mock("@/lib/rooms/reveal", async (importOriginal) => {

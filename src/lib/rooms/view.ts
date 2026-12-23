@@ -7,7 +7,7 @@ import { DELETED_USER_LABEL, ROOM_STATUS } from "@/lib/rooms/status";
 import { MAX_PARTICIPANTS } from "@/lib/rooms/validation";
 import { canViewCritiques, canViewSheet, visibleEntryResults } from "@/lib/rooms/visibility";
 
-// The single loader for room pages (rooms.md "Visibility"). Pages render what
+// The single loader for room pages (rooms/visibility.md). Pages render what
 // this returns and never filter themselves. Sheets, and every value derived
 // from them (totals, revisions, spread), pass through canViewSheet
 // (./visibility.ts) here, before anything leaves this function. Critiques

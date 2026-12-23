@@ -4,7 +4,7 @@ import { ENTRY_STATUS, ROOM_STATUS } from "@/lib/rooms/status";
  * Whether `viewer` may see a sheet written by `author` for an entry, and
  * every value derived from that sheet: total, section scores, comments,
  * descriptors, revisions and the spread. The one per-sheet visibility rule
- * (rooms.md "Visibility"); `getRoomView` applies it, the UI never filters.
+ * (rooms/visibility.md); `getRoomView` applies it, the UI never filters.
  *
  * - Your own sheet, draft or submitted: always.
  * - TERMINATED room: only your own, even for entries already revealed.

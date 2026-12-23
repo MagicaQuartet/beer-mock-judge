@@ -24,7 +24,7 @@ function lastTableDefinition(sql: string, table: string): string {
 
 describe("room migrations", () => {
   it.each([
-    // A head's shared rooms survive their account (rooms.md "Account deletion").
+    // A head's shared rooms survive their account (rooms/account-deletion.md).
     ["Room", "Room_headUserId_fkey", "headUserId", "User", "ON DELETE SET NULL"],
     // PIPA withdrawal removes the user's participations (and, via them, their sheets).
     ["Participant", "Participant_userId_fkey", "userId", "User", "ON DELETE CASCADE"],
