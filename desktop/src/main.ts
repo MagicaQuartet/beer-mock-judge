@@ -13,6 +13,7 @@
 //   menu.ts        the menu (§8); backup.ts "백업 만들기…"; log.ts the log
 //   recovery.ts    what the window shows (the server's page, the status page), and
 //                  what it loads again after a renderer crash or "다시 불러오기"
+//   slow-server.ts the splash's hint and the questions of a slow start or stop
 //   backup-target.ts where a backup may go (#111), folder-check.ts the check
 //   smoke-dir.ts   BEER_MOCK_JUDGE_SMOKE_DIR and its refusal of the real folder
 //   smoke.ts       the CI smoke run, only with BEER_MOCK_JUDGE_SMOKE_DIR set
@@ -36,7 +37,7 @@ import {
   writeBackup,
 } from "./backup";
 import { backupTargets, cloudSyncFor, runningLayout } from "./backup-target";
-import { KILL_AFTER_MS, PORT_TRIES, SLOW_PROMPT_MS, SLOW_START_HINT_MS } from "./constants";
+import { KILL_AFTER_MS, PORT_TRIES } from "./constants";
 import { exitOutcome, NO_REGISTER_HOOKS, startFailureMessage } from "./exit-dialog";
 import { nodeIdentityFs } from "./folder-check";
 import { createRotatingLog, homeRedactor, LOG_FILES, LOG_MAX_BYTES, logLine } from "./log";
@@ -48,7 +49,8 @@ import { portCandidates } from "./ports";
 import { RELOAD_BUTTONS, RELOAD_CANCEL, RELOAD_DETAIL, RELOAD_MESSAGE, RELOAD_PROCEED, STARTING_MESSAGE, WindowPages } from "./recovery";
 import { buildServerEnv, serverExecArgv, serverForkOptions } from "./server-env";
 import { loadSettings } from "./settings";
-import { startSmoke, type SmokeHooks } from "./smoke";
+import { SLOW_START_HINT, slowPromptBox, SlowServer, slowDelays } from "./slow-server";
+import { type FailureDialog, startSmoke, type SmokeHooks } from "./smoke";
 import { SMOKE_DIR_REFUSED_EXIT, smokeDirFrom, smokeDirProblem, smokeUserData } from "./smoke-dir";
 import { ServerSupervisor } from "./supervisor";
 
@@ -124,7 +126,6 @@ function event(text: string): void {
 
 let win: BrowserWindow | null = null;
 let quitState: "running" | "stopping" | "done" = "running";
-let startTimers: NodeJS.Timeout[] = [];
 let smoke: SmokeHooks | null = null;
 /** What the window shows, and the only origin it may show (`pages.allowedOrigin`): recovery.ts. */
 const pages = new WindowPages(
@@ -179,11 +180,6 @@ async function reload(): Promise<void> {
   pages.reload();
 }
 
-function clearStartTimers(): void {
-  for (const timer of startTimers) clearTimeout(timer);
-  startTimers = [];
-}
-
 function openExternal(url: string): void {
   if (smoke) {
     smoke.externalOpened(url);
@@ -192,7 +188,28 @@ function openExternal(url: string): void {
   void shell.openExternal(url);
 }
 
-const supervisor = new ServerSupervisor(
+/**
+ * The splash's hint and the questions of a slow start or stop (slow-server.ts),
+ * with the smoke's shorter delays only under BEER_MOCK_JUDGE_SMOKE_DIR. The
+ * smoke answers the questions itself; never a kill unless it answers 강제 종료.
+ * One call per event (`slow.start`, `slow.events`, `slow.stop`), each pairing
+ * its own begin and end; the box and its Enter and Esc answers are
+ * `slowPromptBox`'s.
+ */
+const slow: SlowServer = new SlowServer(
+  {
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    showHint: () => pages.showStatus(STARTING_MESSAGE, SLOW_START_HINT),
+    ask: (prompt) => (smoke ? Promise.resolve(smoke.slowPrompt(prompt)) : messageBox({ title: APP_NAME, ...slowPromptBox(prompt) })),
+    quit: () => app.quit(),
+    kill: () => supervisor.kill(),
+    serverState: () => supervisor.state,
+  },
+  slowDelays(smokeDir),
+);
+
+const supervisor: ServerSupervisor = new ServerSupervisor(
   {
     spawn(port) {
       prepareFolders(paths, fs, process.platform);
@@ -206,9 +223,9 @@ const supervisor = new ServerSupervisor(
     clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
     killAfterMs: KILL_AFTER_MS,
   },
-  {
+  // `slow.events` ends a start's hint and questions before `ready` and `failed`.
+  slow.events({
     ready(ready) {
-      clearStartTimers();
       // Origins only: a page path can hold an invite code.
       event(`서버 준비: ${ready.local} (HTTPS PORT ${ready.port}, 인증서 ${ready.regenerated ? "새로 만듦" : "유지"})`);
       // Every start comes here: the first, a restart, a backup's and a crash's "다시 시작".
@@ -216,7 +233,6 @@ const supervisor = new ServerSupervisor(
       smoke?.serverReady(ready);
     },
     failed(exit, context) {
-      clearStartTimers();
       // First: the page to come back to after "다시 시작" (recovery.ts).
       pages.serverGone();
       if (quitState !== "running") return;
@@ -228,14 +244,19 @@ const supervisor = new ServerSupervisor(
         portTries: PORT_TRIES,
       });
       if (outcome.kind === "next-port") return;
+      // What the dialog shows, which the smoke checks and answers instead: built before either.
+      const dialog: FailureDialog = {
+        title: outcome.title,
+        message: outcome.message,
+        detail: outcome.detail,
+        buttons: outcome.restart ? ["다시 시작", "종료"] : ["종료"],
+      };
       event(`서버 실패: ${outcome.message}`);
-      smoke?.serverFailed(outcome.message);
       pages.showStatus(outcome.message);
       void (async () => {
-        const buttons = outcome.restart ? ["다시 시작", "종료"] : ["종료"];
         const response = smoke
-          ? smoke.failureAnswer(buttons)
-          : await messageBox({ type: "error", title: outcome.title, message: outcome.message, detail: outcome.detail, buttons, defaultId: 0, cancelId: buttons.length - 1 });
+          ? smoke.serverFailed(exit, dialog)
+          : await messageBox({ type: "error", ...dialog, defaultId: 0, cancelId: dialog.buttons.length - 1 });
         if (outcome.restart && response === 0) startServer();
         else app.quit();
       })();
@@ -245,7 +266,7 @@ const supervisor = new ServerSupervisor(
       event(`서버 종료 확인 (${exit.signal ?? `코드 ${exit.code}`}${exit.killedByUs ? ", 강제 종료" : ""})`);
       smoke?.serverStopped(exit);
     },
-  },
+  }),
 );
 
 /**
@@ -270,54 +291,16 @@ function startServer(): void {
     },
   });
   pages.showStatus(STARTING_MESSAGE);
-  clearStartTimers();
-  startTimers.push(
-    setTimeout(() => pages.showStatus(STARTING_MESSAGE, "업데이트 후 데이터를 정리하는 중일 수 있습니다. 조금만 기다려 주세요."), SLOW_START_HINT_MS),
-    setTimeout(() => void slowStartPrompt(), SLOW_PROMPT_MS),
-  );
-  supervisor.start(portCandidates(settings.port));
+  slow.start(() => supervisor.start(portCandidates(settings.port)));
 }
 
-async function slowStartPrompt(): Promise<void> {
-  if (supervisor.state !== "starting" || quitState !== "running" || smoke) return;
-  const response = await messageBox({
-    type: "question",
-    title: APP_NAME,
-    message: "서버가 아직 준비되지 않았습니다.",
-    detail: "업데이트 후 데이터를 정리하는 중일 수 있습니다. 계속 기다리거나 앱을 종료할 수 있습니다.",
-    buttons: ["계속 기다리기", "종료"],
-    defaultId: 0,
-    cancelId: 0,
-  });
-  if (response === 1) app.quit();
-  else startTimers.push(setTimeout(() => void slowStartPrompt(), SLOW_PROMPT_MS));
-}
-
-/** Stops the server and waits for its exit, offering "강제 종료" every 3 minutes, never killing on its own. */
+/** Stops the server and waits for its exit, offering "강제 종료" every 3 minutes, never killing on its own (slow-server.ts). */
 async function stopServer(reason: string): Promise<void> {
-  clearStartTimers();
-  pages.serverGone();
-  pages.showStatus(reason);
-  let waiting = true;
-  const prompt = async (): Promise<void> => {
-    if (!waiting || smoke) return;
-    const response = await messageBox({
-      type: "question",
-      title: APP_NAME,
-      message: "서버가 아직 종료되지 않았습니다.",
-      detail: "데이터를 정리하는 중일 수 있습니다. 강제로 종료하면 진행 중인 정리는 취소되고 다음 실행 때 다시 합니다.",
-      buttons: ["계속 기다리기", "강제 종료"],
-      defaultId: 0,
-      cancelId: 0,
-    });
-    if (!waiting) return;
-    if (response === 1) supervisor.kill();
-    else timer = setTimeout(() => void prompt(), SLOW_PROMPT_MS);
-  };
-  let timer = setTimeout(() => void prompt(), SLOW_PROMPT_MS);
-  await supervisor.stop();
-  waiting = false;
-  clearTimeout(timer);
+  await slow.stop(() => {
+    pages.serverGone();
+    pages.showStatus(reason);
+    return supervisor.stop();
+  });
 }
 
 /** Stop, then start on a new `local` port; the window comes back to the same page (§5 "Restart"). */
@@ -542,10 +525,17 @@ async function main(): Promise<void> {
   // setSpellCheckerEnabled(false) don't stop that; an empty language list
   // drops the queued loads. A no-op on macOS, which uses the OS checker.
   ses.setSpellCheckerLanguages([]);
-  ses.setPermissionRequestHandler((_contents, permission, callback, details) =>
-    callback(permissionAllowed(permission, originOf(details.requestingUrl), pages.allowedOrigin)),
-  );
-  ses.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permissionAllowed(permission, originOf(requestingOrigin), pages.allowedOrigin));
+  // The smoke records each permission asked for by name, outside its `smoke?.` call (#123).
+  ses.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    const allowed = permissionAllowed(permission, originOf(details.requestingUrl), pages.allowedOrigin);
+    smoke?.permissionAsked("request", permission, allowed);
+    callback(allowed);
+  });
+  ses.setPermissionCheckHandler((_contents, permission, requestingOrigin) => {
+    const allowed = permissionAllowed(permission, originOf(requestingOrigin), pages.allowedOrigin);
+    smoke?.permissionAsked("check", permission, allowed);
+    return allowed;
+  });
 
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
@@ -576,6 +566,7 @@ async function main(): Promise<void> {
       quit: () => app.quit(),
       allowedOrigin: () => pages.allowedOrigin,
       pid: () => supervisor.pid,
+      serverState: () => supervisor.state,
       logEvent: event,
     });
   }
@@ -584,7 +575,12 @@ async function main(): Promise<void> {
 
 app.on("web-contents-created", (_event, contents) => guardContents(contents));
 
+// main() runs without a break from `ready` through startServer(), so a second
+// launch handled after `ready` finds the first start already begun (the smoke
+// records the supervisor's state here).
 app.on("second-instance", () => {
+  const state = supervisor.state;
+  smoke?.secondInstance(state);
   if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
   win.focus();

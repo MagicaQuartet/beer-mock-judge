@@ -6,15 +6,19 @@ in #61). Sharing over Wi-Fi is #82.
 
 ## Layout
 
-- `src/main.ts`: the main process. Everything else in `src/` is free of
-  Electron and unit-tested: the server's env and Node flags
-  (`server-env.ts`), the ready line (`ready.ts`), the server lifecycle
-  (`supervisor.ts`), exit dialogs, ports, settings, navigation policy, the
-  log, backup and the menu.
+- `src/main.ts`: the main process. `src/smoke.ts`, the CI smoke, imports
+  Electron too: `main.ts` runs it only when `BEER_MOCK_JUDGE_SMOKE_DIR` is
+  set, and no unit test imports it. Everything else in `src/` is free of
+  Electron at run time (`menu.ts` and `pages.ts` take only its types) and
+  unit-tested: the server's env and Node flags (`server-env.ts`), the ready
+  line (`ready.ts`), the server lifecycle (`supervisor.ts`), exit dialogs,
+  ports, settings, navigation policy, the log, backup, the menu, and what
+  the smoke judges (`smoke-checks.ts`).
 - `scripts/`: the esbuild build of the main process, the installer build
   (`dist.ts` and its packaging checks), the licence notices and the icon.
 - `smoke/`: the drivers CI runs against the packaged app
-  (`.github/workflows/desktop.yml`).
+  (`.github/workflows/desktop.yml`): what each one checks, and how a check
+  fails closed, is in [`smoke/README.md`](smoke/README.md).
 
 ## Commands
 

@@ -265,6 +265,14 @@ jobs:
         if: ${{ !cancelled() && steps.locate.outcome == 'success' }}
         run: node desktop/smoke/packaged-server.mjs --exec "$SERVER_EXEC" --server "$SERVER_DIR" --port 3780
 
+      # Without it, the in-app smoke's "no spellcheck download" shows nothing (#123):
+      # it runs first, and run-app.mjs reads its result (--spellcheck-control), so
+      # that check is a SKIP, never a PASS, when this shows no download.
+      # After the build: it loads desktop/build/smoke-lib.js (its folder check).
+      - name: Spellcheck control under npm Electron (Windows)
+        if: runner.os == 'Windows' && !cancelled() && steps.build.outcome == 'success'
+        run: node desktop/smoke/spellcheck-control.mjs --electron "$ELECTRON" --dir "$RUNNER_TEMP/spellcheck control" --lang ko
+
       - name: In-app smoke
         id: inapp
         if: ${{ !cancelled() && steps.locate.outcome == 'success' }}
@@ -272,8 +280,18 @@ jobs:
           # launchd's soft limit (256) with the hard limit left as it is, to
           # check the server child still gets more: bash's plain `ulimit -n`
           # would lower the hard limit too, and nothing could raise it again.
-          if [ "$RUNNER_OS" = macOS ]; then ulimit -S -n 256; fi
-          node desktop/smoke/run-app.mjs --app "$APP_EXE" --dir "$RUNNER_TEMP/맥주 smoke" --timeout 360
+          if [ "$RUNNER_OS" = macOS ]; then
+            ulimit -S -n 256
+            node desktop/smoke/run-app.mjs --app "$APP_EXE" --dir "$RUNNER_TEMP/맥주 smoke" --timeout 360
+          else
+            # An account folder with Hangul and a space, the app where the per-user installer
+            # puts it, the log under the home folder, and the Korean locale (#123); then the
+            # exit 21 launch on a planted file.
+            PROFILE="$RUNNER_TEMP/Users/맥주 사용자"
+            node desktop/smoke/run-app.mjs --app "$APP_EXE" --profile "$PROFILE" --dir "$PROFILE/AppData/Local/Temp/맥주 smoke" \
+              --lang ko --spellcheck-control "$RUNNER_TEMP/spellcheck control/spellcheck-control.json" \
+              --refusal-dir "$PROFILE/AppData/Local/Temp/맥주 smoke 21" --timeout 360
+          fi
 
       - name: Install, shortcuts and uninstall (Windows)
         if: runner.os == 'Windows' && !cancelled() && steps.build.outcome == 'success'
@@ -329,5 +347,8 @@ jobs:
           path: |
             ${{ runner.temp }}/맥주 smoke/smoke-report.json
             ${{ runner.temp }}/맥주 smoke/BeerMockJudge/logs/
+            ${{ runner.temp }}/Users/맥주 사용자/AppData/Local/Temp/맥주 smoke*/smoke-report.json
+            ${{ runner.temp }}/Users/맥주 사용자/AppData/Local/Temp/맥주 smoke*/BeerMockJudge/logs/
+            ${{ runner.temp }}/spellcheck control/spellcheck-control.json
           if-no-files-found: ignore
           retention-days: 3
