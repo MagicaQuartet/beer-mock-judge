@@ -66,7 +66,7 @@ No band label may be a direct Korean equivalent of an official BJCP band name. L
 When a consensus falls outside the judges' range, `finalizeEntry` writes nothing the first time and returns the warning with a key (`score@min-max`). A repost with that key finalizes. A changed score or range warns again. The warning never blocks and is never stored.
 
 ## 2026-10-19 Stay a multi-user web app; no on-device app (human decision)
-Rooms, the blind reveal and consensus stay server-side. Don't propose local-only storage in place of rooms.
+Rejected: an on-device app with local storage, since collecting several judges' sheets in one room needs a shared web room. Rooms, the blind reveal and consensus stay server-side. Don't propose local-only storage in place of rooms.
 
 ## 2026-10-20 History export and import: implementer deviations from the #36 brief
 History export and import follow the #36 brief: snapshot tables, an export built on `getRoomView`, a strict versioned zod file plus a CSV, an idempotent all-or-nothing import, and accept-and-label on a username mismatch. Deviations kept from the brief:
@@ -137,6 +137,8 @@ A pre-migration copy holds every member's rows, so its lifetime is bounded in co
 - A stamp more than a day ahead counts as expired.
 - Deletes are best effort and never refuse a start (`src/lib/migrations/backups.ts`, README "Backup").
 
+Rejected: pruning only after a successful migration, which never fires on an up-to-date database; and picking the newest copy without the `.partial` rename, so a truncated copy could push out the last good one.
+
 ## 2026-12-11 Standalone entry contract and refusals (#60, PR #66 round 1)
 The entry's steps live in `runServerEntry(deps)` and their binding to a process in `runEntryProcess(proc, io)`. The script is a single call. Exit codes are per class (the README table, `EXIT_CODES`): 20 config, 21 database refused, 22 database busy, 23 port in use, 24 TLS folder or keys and links in a served folder, 25 a data file in the bundle, 1 crash. Readiness is a `BJCP_SERVER_READY {…}` line on stdout. The entry:
 - writes the validated `DATABASE_URL` back;
@@ -146,6 +148,8 @@ The entry's steps live in `runServerEntry(deps)` and their binding to a process 
 - sets umask 0077;
 - needs Node 20.6 or later.
 
+Rejected: polling the port (a race with another listener) and parsing Next's "Ready in" line (no stable format) for readiness. Left accepted: fec0::/10, fc00::/7 and `::` as `HOSTNAME`.
+
 The caller starts it with a minimal environment (README "Contract for callers"). On a Node that loads ES modules by `require()` but lacks `registerHooks`, the caller also passes `--no-experimental-require-module`. The caller pipes the output through `pipeRedacted`. The desktop app passes `BJCP_TLS_DIR` and `BJCP_LOCAL_PORT=0`, and never `BJCP_LAN_HTTP`. #82 must set `BJCP_LAN_ORIGIN=https://<HOSTNAME>:<PORT>` only while sharing is on, with `HOSTNAME` that same LAN IPv4, must show `tls.sha256`, and must restart the entry when the advertised LAN address changes (README "Serving HTTPS on the LAN").
 
 ## 2026-12-15 LAN over HTTPS with a per-install self-signed certificate (#74; human decision 2026-12-11)
@@ -154,7 +158,7 @@ The human chose HTTPS with a certificate made per install. The rejected options 
 - The key stays in `BJCP_TLS_DIR` (folder 0700, key 0600) and is never logged, exported or backed up.
 - The fingerprint goes in the ready line.
 
-Accepted risk: a LAN attacker's certificate gets the same warning, so the README and /privacy ask people to compare the fingerprint. Whether tap-through TLS meets Art. 7(1) is open for the legal check.
+Rejected designs: Next's `selfSignedCertificate`, a swapped-in `https.Server`, a raw TLS pipe or an HTTPS proxy; TLS only off loopback; RSA 2048. Accepted risk: a LAN attacker's certificate gets the same warning, so the README and /privacy ask people to compare the fingerprint; a copied key lets its holder impersonate the host to phones that accepted it. Whether tap-through TLS meets Art. 7(1) is open for the legal check.
 
 ## 2026-12-15 HTTPS entry: implementer details beyond the #74 brief
 With `BJCP_TLS_DIR` set:
@@ -185,10 +189,10 @@ On Windows, `kill()` can't ask a process to drain. So when the entry has an IPC 
 Rejected: `process.kill(process.pid)`, a bare `process.exit`, and a "stop" IPC message.
 
 ## 2026-12-17 The database stays out of the bundle and `BJCP_TLS_DIR`, and the served folders are checked without TLS too (#87, #88)
-A database file in or below the bundle or `BJCP_TLS_DIR` is refused twice. The first check runs before anything is written, by path, identity and links (`databaseFileProblem`, 20). The second is the real boundary: right after the first open, it checks the file SQLite actually opened and its backup folder (`openedDatabaseProblem`, 21). The served-folder checks run with or without TLS. Remedies never delete data: a remedy that removes a link removes only the link, and the server folder is moved aside, never deleted. Move remedies name the real file, its `-journal`, `-wal` and `-shm` files, and its backups.
+A database file in or below the bundle or `BJCP_TLS_DIR` is refused twice. The first check runs before anything is written, by path, identity and links (`databaseFileProblem`, 20). The second is the real boundary: right after the first open, it checks the file SQLite actually opened and its backup folder (`openedDatabaseProblem`, 21). The served-folder checks run with or without TLS. Remedies never delete data: a remedy that removes a link removes only the link, and the server folder is moved aside, never deleted. Move remedies name the real file, its `-journal`, `-wal` and `-shm` files, and its backups. Trade-offs: a file with a data header elsewhere in the bundle under another name isn't seen; a refusal after the open leaves an empty file in the refused folder; and on a Windows volume that bypasses the Volume Mount Manager (ImDisk RAM disks) the post-open check refuses every start with 21.
 
 ## 2026-12-17 One exit code, one remedy: a data file in the bundle gets exit 25 (PR #92 round 2)
-A remedy that deletes something never shares an exit code with one that must not delete. 25 (`bundleDataProblem`) moves a data file out of the bundle, and it is checked before 24, whose remedies may delete a key, a link or `BJCP_TLS_DIR`. A refusal before 25's check has the server folder moved aside first, never deleted or reinstalled over: 20's engine, addons and confinement refusals, and 21's newer-database refusal. These are rules for the messages' wording, kept by the messages' tests (`invariants/auth/standalone-refusals.md`). The `.env*` refusal says to move the file.
+A remedy that deletes something never shares an exit code with one that must not delete. 25 (`bundleDataProblem`) moves a data file out of the bundle, and it is checked before 24, whose remedies may delete a key, a link or `BJCP_TLS_DIR`. A refusal before 25's check has the server folder moved aside first, never deleted or reinstalled over: 20's engine, addons and confinement refusals, and 21's newer-database refusal. These are rules for the messages' wording, kept by the messages' tests (`invariants/auth/standalone-refusals.md`). The `.env*` refusal says to move the file. Trade-off: a folder in the bundle the check can't read gets 25 even with no data in it, since that can't be ruled out.
 
 ## 2026-12-17 Desktop shell: Electron 45.8.0 pinned exactly, electron-builder 26.18.0, in its own package (#81)
 `desktop/` is its own npm package with its own lockfile, with `electron` 45.8.0 and `electron-builder` 26.18.0 pinned exactly. The root gate skips it, and it has a gate of its own. Every Electron bump reruns the caller check under the new binary on the runners before it ships. The main process imports repo code through the `@/` alias, bundled by esbuild.
@@ -200,7 +204,7 @@ The main process forks `Resources/server/server-entry.js` with `ELECTRON_RUN_AS_
 - asar integrity and only-load-from-asar on (they cover `app.asar` only);
 - cookie encryption off, since on macOS an ad-hoc signature changes its Keychain key with every build.
 
-A copy of Chromium's cookie is a working login, so session data lives in `session-data/`, excluded from Time Machine. mac-arm64 is signed ad hoc again after the fuses are flipped.
+Accepted: with RunAsNode on, anyone who can start the app's binary with an environment of their choosing gets a Node, as with any installed Node. A copy of Chromium's plain-text cookie is a working login, so session data lives in `session-data/`, excluded from Time Machine; other backup tools, and a Windows backup of `%LOCALAPPDATA%`, can still copy it. mac-arm64 is signed ad hoc again after the fuses are flipped.
 
 ## 2026-12-17 The server's permission model: read all, write data/ and tls/, addons, no worker (#81, D2a)
 The server runs with `--permission --allow-fs-read=* --allow-fs-write=<data> --allow-fs-write=<tls> --allow-addons`, with no `--allow-worker` and no `--allow-child-process`. A write grant covers a folder's contents only if the folder exists at start, so the shell makes `data/` and `tls/` (0700) before every fork. Runs on all three runners saw no ERR_ACCESS_DENIED.
@@ -212,10 +216,10 @@ The server runs with `--permission --allow-fs-read=* --allow-fs-write=<data> --a
 With neither `CSC_LINK` nor `CSC_NAME` set, macOS builds are ad-hoc signed and Windows builds are unsigned. With either set, electron-builder signs, with the hardened runtime and a JIT-only entitlement. Gatekeeper and SmartScreen warn until #62 signs the builds. `desktop.yml` sets `CSC_FOR_PULL_REQUEST=true` only to keep the ad-hoc signature on PR builds.
 
 ## 2026-12-17 Electron runs happen only on GitHub Actions runners (#81)
-Locally, agents run only the desktop esbuild build, lint, typecheck and the Electron-free unit tests (`npm --prefix desktop ci --ignore-scripts`). Every Electron run is in `.github/workflows/desktop.yml`, which has no secrets. Runner minutes are kept low: pushes run Linux only, and the package matrix runs only with the `desktop:package` label (mac-x64 only with `desktop:package-full`), once per address round and never as a blind re-run. The in-app smoke is a hook in the shipped app (`BEER_MOCK_JUDGE_SMOKE_DIR`). The hook refuses, with exit 64, a folder that is or holds the real data folder (`smokeDirProblem`).
+Locally, agents run only the desktop esbuild build, lint, typecheck and the Electron-free unit tests (`npm --prefix desktop ci --ignore-scripts`). Every Electron run is in `.github/workflows/desktop.yml`, which has no secrets. Runner minutes are kept low: pushes run Linux only, and the package matrix runs only with the `desktop:package` label (mac-x64 only with `desktop:package-full`), once per address round and never as a blind re-run. The in-app smoke is a hook in the shipped app (`BEER_MOCK_JUDGE_SMOKE_DIR`), accepted because it reaches nothing RunAsNode doesn't already give whoever can set the app's environment. The hook refuses, with exit 64, a folder that is or holds the real data folder (`smokeDirProblem`).
 
 ## 2026-12-17 macOS bundle names: CFBundleName in NFD, bundle ID io.github.magicaquartet.maekjunote (#81)
-On macOS, CFBundleName is written in NFD, byte-identical to the helper apps' names, or the app traps at launch. `afterPack` refuses a mismatch. The bundle ID, now `io.github.magicaquartet.beermockjudge`, must not name BJCP and is fixed from the first release. A test keeps the single-instance socket path under Chromium's 253-byte limit.
+On macOS, CFBundleName is written in NFD, byte-identical to the helper apps' names, or the app traps at launch. `afterPack` refuses a mismatch. The bundle ID, now `io.github.magicaquartet.beermockjudge`, must not name BJCP and is fixed from the first release. A test keeps the single-instance socket path under Chromium's 253-byte limit. Rejected: an ASCII productName on macOS (the menu bar and Dock would say MaekjuNote) and NFC helper names (`codesign --deep` dies on them, and HFS+ turns them back into NFD).
 
 ## 2026-12-17 Desktop backup and ports (#81)
 "백업 만들기…":
@@ -224,7 +228,7 @@ On macOS, CFBundleName is written in NFD, byte-identical to the helper apps' nam
 - writes the copy with `VACUUM INTO` from a read-only connection into a file reserved with O_EXCL and mode 0600, made in a private `.backup-work-*` folder that is removed after every attempt and at start;
 - restarts the server.
 
-`backupTargetRefusal` refuses a target in or above the install folder, `resourcesPath`, the server folder, userData or the database's folder, by identity and by text, both before and after the stop. A synced folder is refused (D1'). `PORT` is drawn once in 10000–32767 and kept. On exit 23 the next nine ports are tried, for that launch only.
+`backupTargetRefusal` refuses a target in or above the install folder, `resourcesPath`, the server folder, userData or the database's folder, by identity and by text, both before and after the stop, and refuses whatever it can't read. A synced folder is refused (D1'); trade-off: one synced with no sign in its path (iCloud's Desktop & Documents) isn't detected. `PORT` is drawn once in 10000–32767 and kept. On exit 23 the next nine ports are tried, for that launch only.
 
 ## 2026-12-17 Licence notices: what counts as shipped, and two reviewed exceptions (#81, D9)
 `desktop/scripts/third-party-notices.ts` lists the root lockfile's production closure, every package in `dist/server/node_modules`, Next's vendored licence files for the folders that ship, the query engine, and the main process's esbuild inputs. Reviewed exceptions: `caniuse-lite` (CC-BY-4.0); and `client-only` and `@next/env`, which carry React's and Next's MIT texts. Any new licence or missing text fails `desktop:dist`.
@@ -250,7 +254,8 @@ This assumes the rollback journal, not WAL. Rejected:
 - the PRAGMA alone, which leaves earlier versions of the text;
 - VACUUM alone, which isn't atomic with the deletion;
 - a VACUUM per deletion on the request path, since a loop of sign-ups and deletions could hold the connection;
-- gating the start's VACUUM on `freelist_count`.
+- gating the start's VACUUM on `freelist_count`;
+- lowering `MAX_ARCHIVED_*` or `SESSION_MAX_BYTES`, which would refuse histories members can import today.
 
 Cost: at the byte bound the deletion takes 3–6 s with the PRAGMA. A VACUUM takes about 5 ms per MB and holds the one connection, which is accepted until #5. The full measurements are in `decisions-archive.md`. /privacy §3 "데이터베이스 파일에 남는 흔적" discloses what remains.
 
@@ -265,7 +270,7 @@ Open for the legal check: does this meet 안전성 확보조치 기준 제13조 
 - A navigation to a loopback address other than the current server's origin is denied, in every spelling (`isLoopbackHost`), and never opened in the system browser. Two kinds of address still go to the browser: DNS names that resolve to loopback, and this computer's LAN addresses on other ports.
 - The window's history is cleared once each start's page has loaded.
 - A renderer crash reloads the current page up to 3 times a minute, then shows a status page. 다시 불러오기 asks first over a live page and never calls `reload()`. `main.ts` calls one `WindowPages` method per event.
-- The log writes the home folder as `~` (`homeRedactor`), and every message that asks for the log says it may hold member data.
+- The log writes the home folder as `~` (`homeRedactor`), and every message that asks for the log says it may hold member data. Rejected: redacting the account name wherever it appears, which would also hit words that happen to match it.
 
 ## 2026-12-22 Chromium's session data in its own folder, excluded from Time Machine; an earlier version's cookie files removed at launch (#112, PR #119 round 2; "session-data")
 Chromium's session data goes in `<userData>/session-data`: `app.setPath("sessionData")` before `ready`, mode 0700, excluded from Time Machine with `tls/` at every launch. If it can't be set, the app doesn't start. An earlier version's `Cookies` and `Cookies-journal`, in userData and in its `Network/`, are deleted at every launch, on purpose: they hold a login the app can no longer use. Rejected: excluding the cookie files themselves, since the attribute doesn't survive the journal being made again.
