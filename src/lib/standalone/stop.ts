@@ -79,7 +79,9 @@ export type StopRequest = {
  * forks it, is in a job object that ends it with the shell
  * (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, by reading libuv), racing that close:
  * it may get no drain or only part of one, and a migration or a VACUUM under
- * way is cut off. Node's `kill()` on Windows ends a process at once
+ * way is cut off. Windows shutting down or logging off, and the installer
+ * run while the app is open, end it with no stop either (README "How to
+ * ask"). Node's `kill()` on Windows ends a process at once
  * (`TerminateProcess`, for SIGTERM as for SIGKILL), so a signal can't ask
  * the entry there to stop gracefully.
  *

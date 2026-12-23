@@ -13,7 +13,12 @@
 //   Next and Prisma in this process: NODE_OPTIONS can preload code before
 //   this entry runs, and DEBUG, NEXT_* and PRISMA_* change their behaviour.
 //   So start it with a minimal environment: these variables plus what the
-//   platform needs (PATH, HOME or USERPROFILE, SystemRoot on Windows).
+//   platform needs (PATH, HOME or USERPROFILE, SystemRoot on Windows), and
+//   SQLITE_TMPDIR: an owner-only folder next to the database, made before
+//   every start, where SQLite puts its temporary files (a VACUUM's copy of
+//   the whole database among them) on macOS and Linux instead of the shared
+//   /var/tmp. Never TMPDIR for this, which Node's os.tmpdir() follows.
+//   Windows' SQLite ignores both (README "Contract for callers").
 //     DATABASE_URL  required: `file:` + the native absolute path, e.g.
 //                   file:/Users/me/beer-mock-judge.db or
 //                   file:C:\Users\me\beer-mock-judge.db; `#` is part of the path;
@@ -239,7 +244,13 @@
 //   together with its caller (libuv's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, by
 //   reading libuv), racing that close: it may get no drain or only part of
 //   one, and a migration or a VACUUM under way is cut off (committed data
-//   survives, as after a SIGKILL). Still, on Windows `child.disconnect()` is
+//   survives, as after a SIGKILL); that it leaves no orphan was run (win-x64,
+//   public run 50038654258). Windows shutting down, restarting or logging
+//   off (Electron emits no quit events then, by reading its docs) and the
+//   NSIS installer or uninstaller run while the app is open (Stop-Process on
+//   the install folder, by reading app-builder-lib) end it with no graceful
+//   stop either, with the same losses (README "How to ask"). Still, on
+//   Windows `child.disconnect()` is
 //   the only graceful stop another program can ask for: Node's `kill()`
 //   there ends the process at once, for SIGTERM as for SIGKILL. With a
 //   channel, a SIGTERM or SIGINT is the same stop from the moment the

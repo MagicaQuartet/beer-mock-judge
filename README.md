@@ -122,8 +122,13 @@ HTTP"). 운영 빌드를 `BJCP_LAN_HTTP=1`로 띄우면 일반 HTTP로도 로그
 
 **서비스를 실행한 사람이 그 서비스의 운영자입니다.** `/privacy` 8항은 지금 이용하는 서비스를 실행한
 사람(모임에서는 서버로 쓰는 노트북에서 실행한 사람)을 운영자이자 개인정보 보호책임자, 문의처로
-안내합니다. 4항은 개인정보를 제3자에게 제공하거나 처리를 위탁하지 않는다고 안내하므로, 실행한 사람은
-데이터베이스 파일(`prisma/dev.db`)과 그 백업을 다른 사람에게 넘기지 않아야 합니다. 회원은 자기 심사
+안내합니다. 4항은 서비스가 개인정보를 제3자에게 제공하거나 처리를 위탁하지 않는다고 안내하므로, 실행한
+사람은 데이터베이스 파일(`prisma/dev.db`)과 그 백업을 다른 사람에게 넘기지 않아야 합니다. 같은 4항과
+3항, 8항은 실행한 사람이 데스크톱 앱의 백업 파일을 iCloud Drive, OneDrive, Dropbox, Google Drive 같은
+클라우드와 동기화되는 폴더에 저장하면 그 파일이 그 클라우드 서비스에 보관된다는 것도 안내합니다. 앱은 그런
+폴더로 보이는 곳에 저장하기 전에 다시 묻고 다른 폴더를 권하지만 막지는 않으니, 백업은 동기화되지 않는
+폴더에 두세요. 이미 올라갔다면 동기화되는 폴더 밖으로 옮기고 그 서비스의 휴지통과 이전 버전에서도 지워야
+합니다. 회원은 자기 심사
 기록을 `/history`에서 파일로 내보내고, 계정을 `/account`에서 직접 삭제할 수 있습니다. 그 밖의 열람,
 정정, 처리정지 요구는 실행한 사람에게 하게 되며, 앱에는 이를 처리할 관리 화면이 없습니다.
 
@@ -478,7 +483,20 @@ client closes it, or the caller's SIGKILL ends it.
   in a job object that ends it together with its caller (libuv's
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, by reading libuv), racing that close:
   it may get no drain or only part of one, and a migration or a VACUUM under
-  way is cut off (committed data survives, as after a SIGKILL). Still, on
+  way is cut off (committed data survives, as after a SIGKILL). That no
+  orphan is left was run: the entry tests "never outlives its killed
+  parent" and "runs the same cleanup in a child that outlives its killed
+  parent" passed under the caller check on win-x64 (public run 50038654258,
+  at ee409d8). Two more Windows cases end the app with no graceful stop,
+  each known by reading only: Windows shutting down, restarting or logging
+  off, for which Electron emits no `before-quit`, `will-quit` or `quit`
+  (Electron's `app` docs), so the shell never disconnects and the entry
+  goes with it; and the NSIS installer or uninstaller run while the app is
+  open, which ends every process under the install folder
+  (`Stop-Process`, app-builder-lib's `allowOnlyOneInstallerInstance.nsh`).
+  In all three, a request in flight, a migration or VACUUM under way and
+  what is typed in the window but not saved are cut off; committed data
+  survives, as after a SIGKILL. Still, on
   Windows `child.disconnect()` is the only graceful stop another program can
   ask for, since Node's `kill()` there ends the process at once, for SIGTERM
   as for SIGKILL. With a channel, a SIGTERM or SIGINT (Ctrl+C in a terminal)
@@ -736,7 +754,10 @@ within what the runtime migrator supports: see
 A whole-server backup is a copy of the SQLite database file (`prisma/dev.db`
 with the example `DATABASE_URL`, or whatever file `DATABASE_URL` names). Stop
 the server first, or use `sqlite3 <file> ".backup <copy>"` so the copy is
-consistent. There is no backup feature in the app itself.
+consistent. The desktop app has its own: 백업 만들기 in its menu writes a
+`VACUUM INTO` copy to a folder the operator picks, and asks again first when
+the folder looks synced to a cloud service (desktop/src/backup.ts). `npm run
+host` and the standalone bundle have none.
 
 A file copy and `.backup` also copy the file's free space, which can hold the
 bytes of rows deleted or changed since the last `VACUUM`. An account deletion
@@ -831,4 +852,4 @@ npm run lint && npm run typecheck && npm test && npm run build
 
 - 앱이 쓰는 BJCP 2021 스타일의 번호와 이름은 [BJCP](https://www.bjcp.org)의 자료이며, MIT 라이선스는 이 자료에 적용되지 않습니다. 이 자료를 가져다 쓰는 사람은 BJCP가 정한 조건([BJCP FAQ](https://www.bjcp.org/faq/i-want-to-use-your-style-guidelines-can-i/))을 따로 지켜야 합니다.
 - 이 앱은 BJCP 스타일 양식을 참고한 비공식 서비스이며 BJCP와 무관합니다.
-- 데스크톱 앱에 함께 들어 있는 오픈소스 소프트웨어의 라이선스는 메뉴의 '맥주 모의 심사 정보'에서 '오픈소스 라이선스' 버튼을 누르면 볼 수 있습니다.
+- 데스크톱 앱에 함께 들어 있는 오픈소스 소프트웨어의 라이선스는 메뉴의 '맥주 모의 심사 정보'에서 '오픈소스 라이선스' 버튼을 누르면 볼 수 있습니다. 같은 파일(`THIRD_PARTY_NOTICES.txt`)의 첫 항목에 이 앱 자체의 MIT 라이선스 원문도 들어 있습니다.
