@@ -146,7 +146,7 @@ The entry's steps live in `runServerEntry(deps)` and their binding to a process 
 - sets umask 0077;
 - needs Node 20.6 or later.
 
-The caller starts it with a minimal environment (README "Contract for callers"). On a Node that loads ES modules by `require()` but lacks `registerHooks`, the caller also passes `--no-experimental-require-module`. The caller pipes the output through `pipeRedacted`. The desktop app passes `BJCP_TLS_DIR` and `BJCP_LOCAL_PORT=0`, and never `BJCP_LAN_HTTP`.
+The caller starts it with a minimal environment (README "Contract for callers"). On a Node that loads ES modules by `require()` but lacks `registerHooks`, the caller also passes `--no-experimental-require-module`. The caller pipes the output through `pipeRedacted`. The desktop app passes `BJCP_TLS_DIR` and `BJCP_LOCAL_PORT=0`, and never `BJCP_LAN_HTTP`. #82 must set `BJCP_LAN_ORIGIN=https://<HOSTNAME>:<PORT>` only while sharing is on, with `HOSTNAME` that same LAN IPv4, must show `tls.sha256`, and must restart the entry when the advertised LAN address changes (README "Serving HTTPS on the LAN").
 
 ## 2026-12-15 LAN over HTTPS with a per-install self-signed certificate (#74; human decision 2026-12-11)
 The human chose HTTPS with a certificate made per install. The rejected options were plain HTTP with a legal sign-off, and a QR join with no password. Every phone shows a certificate warning, and it comes back. TLS ends in the standalone entry: a `tls.Server` on `HOSTNAME:PORT` hands decrypted sockets to Next's own server. Next listens on `127.0.0.1:<BJCP_LOCAL_PORT>`, the only plain HTTP, which the host's window loads, and the cookie stays `Secure`.
