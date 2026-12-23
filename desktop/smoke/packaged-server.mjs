@@ -19,8 +19,8 @@
 // driver holds the database's lock), 23 and 24 reaching the parent; on
 // Windows, a start from a copy of the bundle (at an ASCII path under the real
 // %LOCALAPPDATA%) whose files in public/ and .next/static/ are WOF-compressed
-// (reparse points, as OneDrive's can be), which must not exit 24; and no
-// ERR_ACCESS_DENIED from Next writing into the bundle under --permission.
+// (compact /exe, shown by each file's stored size), which must not exit 24;
+// and no ERR_ACCESS_DENIED from Next writing into the bundle under --permission.
 // Prints one PASS/FAIL line per check, or SKIP for a check whose control or
 // precondition failed (that one's FAIL counts), and exits 1 on any failure.
 import { fork, spawnSync } from "node:child_process";
@@ -281,6 +281,11 @@ function largestFiles(dir, count, min) {
     .map(({ file }) => file);
 }
 
+/** Runs `script` in Windows PowerShell with `env` added to this process's environment. */
+function powershell(script, env, timeout = 60_000) {
+  return spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { env: { ...process.env, ...env }, encoding: "utf8", timeout });
+}
+
 /**
  * A volume's file system (`fsutil fsinfo volumeinfo`), for the WOF check's detail: WOF needs NTFS
  * and the WOF driver on that volume.
@@ -291,25 +296,67 @@ function volumeInfo(drive) {
   return { drive, status: info.status, fileSystem, ...(fileSystem === null ? { stdout: bounded(info.stdout, 500), stderr: bounded(info.stderr, 500) } : {}) };
 }
 
+/**
+ * Each of `files`' length and stored size, as the raw text PowerShell printed (null without that
+ * line; `wofFileProblems` parses and judges them): the length from `Get-Item`, the stored size from
+ * `GetCompressedFileSizeW` (kernel32, through Add-Type), which counts what the file takes on disk, so
+ * a WOF-compressed file's is below its length. A failed call (`INVALID_FILE_SIZE`) prints its error
+ * instead of a size. The paths go in through the environment, one variable each, never into the
+ * script's text; the C# string's quotes are `[char]34`, so the command line holds none. Only ASCII
+ * comes back. Any error stops the script, so the sizes after it are missing.
+ */
+function storedSizes(files) {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$q = [char]34",
+    "Add-Type -Namespace BmjSmoke -Name Wof -MemberDefinition ('[DllImport(' + $q + 'kernel32.dll' + $q + ', CharSet = CharSet.Unicode, SetLastError = true)] " +
+      "public static extern uint GetCompressedFileSizeW(string lpFileName, out uint lpFileSizeHigh);')",
+    `for ($i = 0; $i -lt ${files.length}; $i++) { ` +
+      "$p = [Environment]::GetEnvironmentVariable('SMOKE_WOF_' + $i); " +
+      "'LENGTH ' + $i + ' ' + (Get-Item -LiteralPath $p).Length; " +
+      "[uint32]$high = 0; " +
+      "$low = [BmjSmoke.Wof]::GetCompressedFileSizeW($p, [ref]$high); " +
+      "$err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error(); " +
+      "if ($low -eq [uint32]::MaxValue) { 'STORED ' + $i + ' error ' + $err } " +
+      "else { 'STORED ' + $i + ' ' + (([uint64]$high -shl 32) -bor [uint64]$low) } }",
+  ].join("; ");
+  const result = powershell(script, Object.fromEntries(files.map((file, i) => [`SMOKE_WOF_${i}`, file])), 120_000);
+  const lines = (result.stdout ?? "").split(/\r?\n/).map((line) => line.trimEnd());
+  /** The text after `<key> <i> `, or null without that line. */
+  const field = (key, i) => {
+    const line = lines.find((l) => l.startsWith(`${key} ${i} `));
+    return line === undefined ? null : line.slice(`${key} ${i} `.length);
+  };
+  return {
+    status: result.status,
+    error: result.error?.code,
+    readings: files.map((_, i) => ({ length: field("LENGTH", i), stored: field("STORED", i) })),
+    stderr: bounded(result.stderr, 1000),
+  };
+}
+
 const WOF_START = "a start from the bundle with WOF-compressed files in public/ and .next/static/ is ready (no exit 24)";
 const WOF_SERVED = "the WOF-compressed files are served as they were";
 const WOF_STOP = "the WOF start's stop exits 0";
 const WOF_DENIED = "WOF start: nothing under --permission was denied (no ERR_ACCESS_DENIED)";
 
 /**
- * Windows: OneDrive's files on demand and WOF compression (`compact /exe`, what CompactOS uses)
- * make files reparse points, which libuv can list as links. A copy of the bundle gets
- * WOF-compressed files in public/ and .next/static/ (the folders the entry checks for keys and
- * links before Next serves them), and a start from it must be ready, not exit 24, and serve those
- * files unchanged. The packaged bundle itself stays as built.
+ * Windows: WOF compression (`compact /exe`, what CompactOS uses) stores a file's data compressed
+ * behind a reparse point that the WOF filter hides while it runs (gotchas/tooling.md; OneDrive's
+ * placeholders, which libuv lists as links, are #126). A copy of the bundle gets WOF-compressed
+ * files in public/ and .next/static/ (the folders the entry checks for keys and links before Next
+ * serves them), and a start from it must be ready, not exit 24, and serve those files unchanged.
+ * The packaged bundle itself stays as built.
  *
- * The control: fsutil must show the WOF tag on every compressed file. Only then do the start, its
- * served files, its stop and its ERR_ACCESS_DENIED check say anything; otherwise they are skipped,
- * never passed. The copy sits at an ASCII path (`wofCheckFolder`: `bmj-wof-check` under the real
- * %LOCALAPPDATA%, on the volume an install lives on), so nothing but WOF differs from a plain
- * install; compact's and fsutil's output and that volume's file system go in the detail, with the
- * runner's work drive's file system as a diagnostic line. The copy goes through Node's JS walk
- * (`copyFolderProblems`, gotchas/tooling.md).
+ * The control measures the compression itself: compact must report each file [OK], and each
+ * file's stored size (`GetCompressedFileSizeW`) must be below its length (`wofFileProblems`). Only
+ * then do the start, its served files, its stop and its ERR_ACCESS_DENIED check say anything;
+ * otherwise they are skipped, never passed. `fsutil reparsepoint query` of each file is a
+ * diagnostic line, not part of the verdict. The copy sits at an ASCII path (`wofCheckFolder`:
+ * `bmj-wof-check` under the real %LOCALAPPDATA%, on the volume an install lives on), so nothing but
+ * WOF differs from a plain install; compact's output, the sizes read and that volume's file system
+ * go in the detail, with the runner's work drive's file system as a diagnostic line. The copy goes
+ * through Node's JS walk (`copyFolderProblems`, gotchas/tooling.md).
  */
 async function wofCheck() {
   const dependents = [WOF_START, WOF_SERVED, WOF_STOP, WOF_DENIED];
@@ -337,25 +384,32 @@ async function wofCheck() {
   const statics = largestFiles(path.join(copy, ".next", "static"), 3, 16 * 1024);
   const files = [publicFile, ...statics];
   const compacted = spawnSync("compact.exe", ["/c", "/exe:xpress4k", ...files], { encoding: "utf8", timeout: 120_000 });
+  // A diagnostic only: while the WOF filter runs, a WOF file shows no reparse point (gotchas/tooling.md).
   const queries = files.map((file) => {
     const query = spawnSync("fsutil.exe", ["reparsepoint", "query", file], { encoding: "utf8", timeout: 60_000 });
-    return { file: path.relative(copy, file), status: query.status, stdout: query.stdout ?? "", stderr: query.stderr ?? "" };
+    return { file: path.relative(copy, file), status: query.status, stdout: bounded(query.stdout, 400), stderr: bounded(query.stderr, 200) };
   });
-  const problems = [...(statics.length === 0 ? ["no script or style sheet of 16 KiB in .next/static"] : []), ...lib.wofFileProblems(queries)];
-  const made = compacted.status === 0 && problems.length === 0;
+  process.stdout.write(`WOF diagnostic, not part of the verdict: fsutil reparsepoint query ${JSON.stringify(queries)}\n`);
+  const sizes = storedSizes(files);
+  const readings = files.map((file, i) => ({ file: path.relative(copy, file), ...sizes.readings[i] }));
+  const problems = [
+    ...(statics.length === 0 ? ["no script or style sheet of 16 KiB in .next/static"] : []),
+    ...lib.wofFileProblems({ status: compacted.status, stdout: compacted.stdout ?? "" }, readings),
+  ];
+  const made = problems.length === 0;
   const detail = {
     volume: volumeInfo(path.parse(copy).root),
     compact: { status: compacted.status, error: compacted.error?.code, stdout: bounded(compacted.stdout), stderr: bounded(compacted.stderr, 500) },
-    fsutil: queries.map(({ file, status, stdout, stderr }) => ({ file, status, stdout: bounded(stdout, 400), stderr: bounded(stderr, 200) })),
+    sizes: { status: sizes.status, error: sizes.error, readings, stderr: sizes.stderr },
     problems,
   };
   check(
-    "WOF control: compact /exe:xpress4k made each test file in public/ and .next/static/ a WOF file (fsutil shows tag 0x80000017 on every one)",
+    "WOF control: compact /exe:xpress4k compressed each test file in public/ and .next/static/ ([OK], and GetCompressedFileSizeW below its length)",
     made,
-    made ? detail : `the runner made no WOF file — ${JSON.stringify(detail)}`,
+    made ? detail : `the runner showed no WOF-compressed file — ${JSON.stringify(detail)}`,
   );
   if (!made) {
-    for (const name of dependents) skip(name, "no WOF file");
+    for (const name of dependents) skip(name, "the WOF control showed no compressed file");
     return;
   }
   const run = start(setup("wof"), {}, copy);

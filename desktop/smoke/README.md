@@ -22,16 +22,17 @@ A check fails closed:
   counts, and the app's report isn't ok with a skip in it). The controls that
   show the thing *does* happen without the fix: the spellcheck download
   (`spellcheck-control.mjs`, run before the in-app smoke, which reads its
-  result), the ACL (a folder granted Everyone), the WOF files (`fsutil` shows
-  the WOF tag on each), Time Machine (`logs/` has no attribute of its own) and
-  the backup refusals (each protected folder refused). The preconditions: the
-  pinned HTTPS GET on PORT before "plain HTTP gets no answer", a ready start
-  before its "no `ERR_ACCESS_DENIED`", the second launch having run before
-  "one launch line", and the system browser getting the address before
-  "external navigation stays out of the window". With no control: no
-  `ERR_ACCESS_DENIED` under `--permission`, no VACUUM error in a start's
-  summary, no Node in the page, nothing beside the planted database file, and
-  the blocked loopback and `file:` navigations;
+  result), the ACL (a folder granted Everyone), the WOF files (compact's `[OK]`
+  and each file's stored size below its length), Time Machine (`logs/` has no
+  attribute of its own) and the backup refusals (each protected folder
+  refused). A control measures the effect itself, never a side signal of it.
+  The preconditions: the pinned HTTPS GET on PORT before "plain HTTP gets no
+  answer", a ready start before its "no `ERR_ACCESS_DENIED`", the second
+  launch having run before "one launch line", and the system browser getting
+  the address before "external navigation stays out of the window". With no
+  control: no `ERR_ACCESS_DENIED` under `--permission`, no VACUUM error in a
+  start's summary, no Node in the page, nothing beside the planted database
+  file, and the blocked loopback and `file:` navigations;
 - a failure the smoke provokes is named before it is provoked, keyed by its
   exit and used once. Any other failure fails the run, and so does a named one
   that never comes (`FailureLedger` in `src/smoke-checks.ts`, unit-tested);
@@ -88,19 +89,22 @@ space, under the temporary folder on macOS and under the account's real
   - 23: PORT in use;
   - 24: a file in place of the TLS folder;
 - on Windows, a start from a copy of the bundle with WOF-compressed files in
-  `public/` and `.next/static/` (`compact /exe:xpress4k`, as CompactOS does;
-  OneDrive's files on demand are reparse points too). The copy is at an ASCII
-  path on the volume an install lives on: `%LOCALAPPDATA%\bmj-wof-check\server`
-  (the real path). It must hold `server-entry.js`, `server.js` and
-  `.next/static/` and every entry of the bundle. The control is
-  `fsutil reparsepoint query`, which must show the WOF tag (0x80000017) on
-  every file (`wofFileProblems`); its detail holds compact's and fsutil's
-  output and the volume's file system (`fsutil fsinfo volumeinfo`), and a
-  line before it gives the runner's work drive's file system. When the
-  control fails, its `FAIL` says the runner made no WOF file, and the start,
-  its served files, its stop and its `ERR_ACCESS_DENIED` check are skipped.
-  Otherwise the start must be ready (not exit 24) and serve those files
-  unchanged. The packaged bundle itself is never changed;
+  `public/` and `.next/static/` (`compact /exe:xpress4k`, as CompactOS does).
+  The copy is at an ASCII path on the volume an install lives on:
+  `%LOCALAPPDATA%\bmj-wof-check\server` (the real path). It must hold
+  `server-entry.js`, `server.js` and `.next/static/` and every entry of the
+  bundle. The control measures the compression: compact exits 0 and reports
+  each file `[OK]`, and each file's stored size (`GetCompressedFileSizeW`,
+  read through PowerShell) is above 0 and below its length
+  (`wofFileProblems`). Not a reparse tag: while the WOF filter runs, a WOF
+  file shows none, so `fsutil reparsepoint query` is only a diagnostic line.
+  The control's detail holds compact's output, the sizes read and the
+  volume's file system (`fsutil fsinfo volumeinfo`), and a line before it gives
+  the runner's work drive's file system. When the control fails, its `FAIL`
+  says the runner showed no WOF-compressed file, and the start, its served
+  files, its stop and its `ERR_ACCESS_DENIED` check are skipped. Otherwise
+  the start must be ready (not exit 24) and serve those files unchanged. The
+  packaged bundle itself is never changed;
 - no `ERR_ACCESS_DENIED` under `--permission`, for each start that was ready.
 
 ## `run-app.mjs`

@@ -287,19 +287,49 @@ export function scratchRemovalProblem(
   return removalProblem(folder, roots, homes, path, exact) ?? (real === null ? null : removalProblem(real, roots, homes, path, exact));
 }
 
-/** IO_REPARSE_TAG_WOF, as `fsutil reparsepoint query` prints it. */
-export const WOF_REPARSE_TAG = "0x80000017";
+/** A byte count as PowerShell printed it (digits only), or null for anything else. */
+function byteCount(text: string | null): number | null {
+  if (text === null || !/^\d+$/.test(text)) return null;
+  const value = Number(text);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+/** One file `compact /exe` was given: its path for the detail, and its length and stored size as read (null without a reading). */
+export type WofReading = { file: string; length: string | null; stored: string | null };
 
 /**
- * The WOF control's verdict over `fsutil reparsepoint query` of each file
- * `compact /exe` was given: what shows no WOF file, or empty when every file
- * is one (exit 0 and the WOF tag in its output) and there is at least one.
+ * The WOF control's verdict over `compact /exe`'s run (its exit code and
+ * output) and each file it was given: what shows a file not compressed, or
+ * empty when every file is and there is at least one. A file is compressed
+ * when compact exited 0, its one line for the file ends with `[OK]`, and the
+ * file's stored size (`GetCompressedFileSizeW`) is above 0 and below its
+ * length. Not by a reparse tag: while the WOF filter runs, a WOF file shows
+ * none (gotchas/tooling.md). A stored size of 0 is a file whose data is
+ * elsewhere (a cloud placeholder), not a compressed one. Fails closed: a
+ * reading that isn't a plain byte count, or two files of one name (compact's
+ * lines name the file alone), is a problem.
  */
-export function wofFileProblems(queries: ReadonlyArray<{ file: string; status: number | null; stdout: string }>): string[] {
-  if (queries.length === 0) return ["no file to compress"];
-  return queries
-    .filter((q) => q.status !== 0 || !q.stdout.toLowerCase().includes(WOF_REPARSE_TAG))
-    .map((q) => `${q.file}: fsutil exited ${q.status} without the WOF tag ${WOF_REPARSE_TAG}`);
+export function wofFileProblems(compact: { status: number | null; stdout: string }, files: readonly WofReading[]): string[] {
+  if (files.length === 0) return ["no file to compress"];
+  const problems: string[] = compact.status === 0 ? [] : [`compact exited ${compact.status}`];
+  const lines = compact.stdout.split(/\r?\n/).map((line) => line.trim());
+  const names = files.map(({ file }) => file.split(/[\\/]/).at(-1) ?? file);
+  files.forEach(({ file, length, stored }, i) => {
+    const name = names[i];
+    if (names.filter((other) => other === name).length > 1) {
+      problems.push(`${file}: another file is named ${name} too, and compact's lines name the file alone`);
+      return;
+    }
+    const own = lines.filter((line) => line.startsWith(name) && /^\s/.test(line.slice(name.length)));
+    if (own.length !== 1) problems.push(`${file}: compact printed ${own.length} lines for it, not one`);
+    else if (!own[0].endsWith("[OK]")) problems.push(`${file}: compact didn't report it [OK]: ${own[0]}`);
+    const bytes = byteCount(length);
+    const kept = byteCount(stored);
+    if (bytes === null) problems.push(`${file}: no length read (${length ?? "no reading"})`);
+    else if (kept === null) problems.push(`${file}: no stored size read (${stored ?? "no reading"})`);
+    else if (kept === 0 || kept >= bytes) problems.push(`${file}: ${kept} bytes stored for ${bytes}, so not compressed`);
+  });
+  return problems;
 }
 
 /** The volume's file system from `fsutil fsinfo volumeinfo <drive>` (its "File System Name" line), or null without one. */

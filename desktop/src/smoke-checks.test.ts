@@ -21,6 +21,7 @@ import {
   WOF_CHECK_FOLDER,
   wofCheckFolder,
   wofFileProblems,
+  type WofReading,
 } from "./smoke-checks";
 
 describe("parseSmokePlan", () => {
@@ -352,25 +353,82 @@ describe("scratchRemovalProblem (on this file system)", () => {
   });
 });
 
-describe("wofFileProblems (the WOF control: every file a WOF reparse point)", () => {
-  const wofOutput = "Reparse Tag Value : 0x80000017\nTag value: Microsoft\n";
+describe("wofFileProblems (the WOF control: compact's [OK] and each file's stored size)", () => {
+  // compact /exe:xpress4k's output and the four files' lengths and stored sizes on win-x64 (run
+  // 51205840416 job 158160835626), where fsutil found no reparse point on any of them.
+  const folder = "C:\\Users\\runneradmin\\AppData\\Local\\bmj-wof-check\\server";
+  const stdout = [
+    `Compressing files in ${folder}\\public\\`,
+    "",
+    "wof-check.txt          120832 :     12288 = 9.8 to 1 [OK]",
+    "",
+    ` Compressing files in ${folder}\\.next\\static\\chunks\\`,
+    "",
+    "framework-acd67e14855de5a2.js    182716 :     90112 = 2.0 to 1 [OK]",
+    "",
+    ` Compressing files in ${folder}\\.next\\static\\chunks\\`,
+    "",
+    "255-b1e2483a7e02feee.js    174133 :     81920 = 2.1 to 1 [OK]",
+    "",
+    ` Compressing files in ${folder}\\.next\\static\\chunks\\`,
+    "",
+    "4bd1b696-c023c6e3521b1417.js    173019 :     86016 = 2.0 to 1 [OK]",
+    "",
+    "4 files within 4 directories were compressed.",
+    "650,700 total bytes of data are stored in 270,336 bytes.",
+    "The compression ratio is 2.4 to 1.",
+  ].join("\r\n");
+  const compact = { status: 0, stdout };
+  const files: WofReading[] = [
+    { file: "public\\wof-check.txt", length: "120832", stored: "12288" },
+    { file: ".next\\static\\chunks\\framework-acd67e14855de5a2.js", length: "182716", stored: "90112" },
+    { file: ".next\\static\\chunks\\255-b1e2483a7e02feee.js", length: "174133", stored: "81920" },
+    { file: ".next\\static\\chunks\\4bd1b696-c023c6e3521b1417.js", length: "173019", stored: "86016" },
+  ];
+  const withFirst = (change: Partial<WofReading>) => [{ ...files[0], ...change }, ...files.slice(1)];
 
-  it("passes only when every file's fsutil query exited 0 with the WOF tag, and there is one", () => {
-    expect(wofFileProblems([{ file: "public\\wof-check.txt", status: 0, stdout: wofOutput }])).toEqual([]);
-    expect(wofFileProblems([])).toEqual(["no file to compress"]);
+  it("passes the run's files: compact exited 0 with [OK] on each, and each is stored in fewer bytes than its length", () => {
+    expect(wofFileProblems(compact, files)).toEqual([]);
   });
 
-  it("names each file that isn't one: not a reparse point (exit 1), or another tag", () => {
-    const problems = wofFileProblems([
-      { file: "a.js", status: 0, stdout: wofOutput },
-      { file: "b.js", status: 1, stdout: "Error:  The file or directory is not a reparse point.\n" },
-      { file: "c.js", status: 0, stdout: "Reparse Tag Value : 0x9000001a\n" },
-      { file: "d.js", status: null, stdout: "" },
+  it("fails a file stored in as many bytes as its length (not compressed), or in 0 (its data elsewhere)", () => {
+    expect(wofFileProblems(compact, withFirst({ stored: "120832" }))).toEqual(["public\\wof-check.txt: 120832 bytes stored for 120832, so not compressed"]);
+    expect(wofFileProblems(compact, withFirst({ stored: "120833" }))).toEqual(["public\\wof-check.txt: 120833 bytes stored for 120832, so not compressed"]);
+    expect(wofFileProblems(compact, withFirst({ stored: "0" }))).toEqual(["public\\wof-check.txt: 0 bytes stored for 120832, so not compressed"]);
+  });
+
+  it("fails closed on a reading that isn't a plain byte count, or none", () => {
+    for (const stored of [null, "", "error 2", "12,288", "1.2288E+4", "-1", " 12288", "99999999999999999999"]) {
+      expect(wofFileProblems(compact, withFirst({ stored })), String(stored)).toEqual([`public\\wof-check.txt: no stored size read (${stored ?? "no reading"})`]);
+    }
+    expect(wofFileProblems(compact, withFirst({ length: null }))).toEqual(["public\\wof-check.txt: no length read (no reading)"]);
+    expect(wofFileProblems(compact, withFirst({ length: "120,832" }))).toEqual(["public\\wof-check.txt: no length read (120,832)"]);
+  });
+
+  it("fails without compact's exit 0 or its [OK] line for each file, even when the sizes pass", () => {
+    expect(wofFileProblems({ status: 1, stdout }, files)).toEqual(["compact exited 1"]);
+    expect(wofFileProblems({ status: null, stdout: "" }, files.slice(0, 1))).toEqual([
+      "compact exited null",
+      "public\\wof-check.txt: compact printed 0 lines for it, not one",
     ]);
-    expect(problems).toHaveLength(3);
-    expect(problems[0]).toMatch(/^b\.js: fsutil exited 1/);
-    expect(problems[1]).toMatch(/^c\.js: fsutil exited 0 without the WOF tag/);
-    expect(problems[2]).toMatch(/^d\.js: fsutil exited null/);
+    const failed = stdout.replace("12288 = 9.8 to 1 [OK]", "12288 = 9.8 to 1 [ERR]");
+    expect(wofFileProblems({ status: 0, stdout: failed }, files)).toEqual([
+      "public\\wof-check.txt: compact didn't report it [OK]: wof-check.txt          120832 :     12288 = 9.8 to 1 [ERR]",
+    ]);
+    const twice = stdout.replace("wof-check.txt          120832", "wof-check.txt          120832 :     12288 = 9.8 to 1 [OK]\r\nwof-check.txt          120832");
+    expect(wofFileProblems({ status: 0, stdout: twice }, files)).toEqual(["public\\wof-check.txt: compact printed 2 lines for it, not one"]);
+    // A line for another file whose name starts with this one's is not this file's line.
+    const other = stdout.replace("wof-check.txt   ", "wof-check.txt.map   ");
+    expect(wofFileProblems({ status: 0, stdout: other }, files)).toEqual(["public\\wof-check.txt: compact printed 0 lines for it, not one"]);
+  });
+
+  it("fails two files of one name, whose lines compact can't tell apart, and an empty list", () => {
+    const twin = { file: "public\\framework-acd67e14855de5a2.js", length: "182716", stored: "90112" };
+    expect(wofFileProblems(compact, [...files, twin])).toEqual([
+      ".next\\static\\chunks\\framework-acd67e14855de5a2.js: another file is named framework-acd67e14855de5a2.js too, and compact's lines name the file alone",
+      "public\\framework-acd67e14855de5a2.js: another file is named framework-acd67e14855de5a2.js too, and compact's lines name the file alone",
+    ]);
+    expect(wofFileProblems(compact, [])).toEqual(["no file to compress"]);
   });
 });
 
