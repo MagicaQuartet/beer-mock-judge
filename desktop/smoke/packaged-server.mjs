@@ -17,11 +17,12 @@
 // exits 0; a second start reusing the certificate; exits 20, 21 (a file that
 // isn't a database as the database, left byte for byte as it was), 22 (this
 // driver holds the database's lock), 23 and 24 reaching the parent; on
-// Windows, a start from a copy of the bundle whose files in public/ and
-// .next/static/ are WOF-compressed (reparse points, as OneDrive's can be),
-// which must not exit 24; and no ERR_ACCESS_DENIED from Next writing into the
-// bundle under --permission. Prints one PASS/FAIL line per check and exits 1
-// on any failure.
+// Windows, a start from a copy of the bundle (at an ASCII path under the real
+// %LOCALAPPDATA%) whose files in public/ and .next/static/ are WOF-compressed
+// (reparse points, as OneDrive's can be), which must not exit 24; and no
+// ERR_ACCESS_DENIED from Next writing into the bundle under --permission.
+// Prints one PASS/FAIL line per check, or SKIP for a check whose control or
+// precondition failed (that one's FAIL counts), and exits 1 on any failure.
 import { fork, spawnSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import * as fs from "node:fs";
@@ -55,6 +56,20 @@ function check(name, ok, detail) {
   if (!ok) failures++;
   process.stdout.write(`${ok ? "PASS" : "FAIL"} ${name}${detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}\n`);
 }
+/**
+ * A check that says something only once its control or precondition passed, printed as SKIP when
+ * that failed: never a PASS. Only for a control that is itself a check, whose FAIL already counts.
+ */
+function skip(name, reason) {
+  process.stdout.write(`SKIP ${name} — skipped: ${reason}\n`);
+}
+/** `check`, or `skip` with `reason` when the control (`controlOk`) failed. */
+function gated(controlOk, reason, name, ok, detail) {
+  if (controlOk) check(name, ok, detail);
+  else skip(name, reason);
+}
+/** A tool's output for a check's detail: its end, at most `max` characters. */
+const bounded = (text, max = 1500) => (text ?? "").trim().slice(-max);
 
 function setup(name) {
   const paths = lib.appPaths(path.join(root, name, "BeerMockJudge"));
@@ -233,15 +248,20 @@ function aclCheck(paths) {
   const targets = [paths.tls, path.join(paths.tls, "key.pem"), control];
   const { status, user, sddl, resolved, stderr } = sddlOf(targets);
   const problems = sddl.map((text, i) => (text === null || user === null || resolved[i] === null ? ["no SDDL or SIDs read"] : lib.daclProblems(text, user, resolved[i])));
-  check(
+  // The control first: without it, "nothing flagged" below says nothing.
+  const controlOk = granted.status === 0 && status === 0 && problems[2].some((problem) => problem.startsWith("allows WD"));
+  check("Windows ACL control: a folder granted Everyone (icacls) is flagged", controlOk, {
+    icacls: granted.status,
+    control: sddl[2],
+    resolved: resolved[2],
+    problems: problems[2],
+  });
+  gated(
+    controlOk,
+    "the ACL control flagged nothing",
     "Windows: tls/ and key.pem under %LOCALAPPDATA% let in only SYSTEM, Administrators and the account, and are owned by one of them (by full SID)",
     status === 0 && problems[0].length === 0 && problems[1].length === 0,
     { user, tls: sddl[0], key: sddl[1], resolved: resolved.slice(0, 2), problems: problems.slice(0, 2), stderr },
-  );
-  check(
-    "Windows ACL control: a folder granted Everyone (icacls) is flagged",
-    granted.status === 0 && status === 0 && problems[2].some((problem) => problem.startsWith("allows WD")),
-    { icacls: granted.status, control: sddl[2], resolved: resolved[2], problems: problems[2] },
   );
 }
 
@@ -262,19 +282,54 @@ function largestFiles(dir, count, min) {
 }
 
 /**
+ * A volume's file system (`fsutil fsinfo volumeinfo`), for the WOF check's detail: WOF needs NTFS
+ * and the WOF driver on that volume.
+ */
+function volumeInfo(drive) {
+  const info = spawnSync("fsutil.exe", ["fsinfo", "volumeinfo", drive], { encoding: "utf8", timeout: 60_000 });
+  const fileSystem = lib.fileSystemName(info.stdout ?? "");
+  return { drive, status: info.status, fileSystem, ...(fileSystem === null ? { stdout: bounded(info.stdout, 500), stderr: bounded(info.stderr, 500) } : {}) };
+}
+
+const WOF_START = "a start from the bundle with WOF-compressed files in public/ and .next/static/ is ready (no exit 24)";
+const WOF_SERVED = "the WOF-compressed files are served as they were";
+const WOF_STOP = "the WOF start's stop exits 0";
+const WOF_DENIED = "WOF start: nothing under --permission was denied (no ERR_ACCESS_DENIED)";
+
+/**
  * Windows: OneDrive's files on demand and WOF compression (`compact /exe`, what CompactOS uses)
  * make files reparse points, which libuv can list as links. A copy of the bundle gets
  * WOF-compressed files in public/ and .next/static/ (the folders the entry checks for keys and
- * links before Next serves them), confirmed as reparse points first (the control), and a start
- * from it must be ready, not exit 24, and serve those files unchanged. The packaged bundle itself
- * stays as built. The copy goes through Node's JS walk (`copyFolderProblems`): the data root's
- * Hangul defeats Node 22.24.0's native folder copy on Windows (gotchas/tooling.md).
+ * links before Next serves them), and a start from it must be ready, not exit 24, and serve those
+ * files unchanged. The packaged bundle itself stays as built.
+ *
+ * The control: fsutil must show the WOF tag on every compressed file. Only then do the start, its
+ * served files, its stop and its ERR_ACCESS_DENIED check say anything; otherwise they are skipped,
+ * never passed. The copy sits at an ASCII path (`wofCheckFolder`: `bmj-wof-check` under the real
+ * %LOCALAPPDATA%, on the volume an install lives on), so nothing but WOF differs from a plain
+ * install; compact's and fsutil's output and that volume's file system go in the detail, with the
+ * runner's work drive's file system as a diagnostic line. The copy goes through Node's JS walk
+ * (`copyFolderProblems`, gotchas/tooling.md).
  */
 async function wofCheck() {
-  const copy = path.join(root, "wof-server");
+  const dependents = [WOF_START, WOF_SERVED, WOF_STOP, WOF_DENIED];
+  const work = volumeInfo(path.parse(path.resolve(process.env.RUNNER_TEMP ?? process.cwd())).root);
+  process.stdout.write(`WOF diagnostic: the runner's work drive ${JSON.stringify(work)}\n`);
+  const wofRoot = lib.wofCheckFolder(process.env);
+  const removal = wofRoot === null ? "no WOF copy folder: it needs RUNNER_TEMP and a readable %LOCALAPPDATA%" : lib.scratchRemovalProblem(wofRoot);
+  check(`WOF: the copy's folder ${wofRoot ?? "(none)"} may be replaced`, removal === null, removal ?? undefined);
+  if (removal !== null) {
+    for (const name of dependents) skip(name, "no WOF copy");
+    return;
+  }
+  rmSync(wofRoot, { recursive: true, force: true });
+  const copy = path.join(wofRoot, "server");
   const copyProblems = lib.copyFolderProblems(serverDir, copy, ["server-entry.js", "server.js", path.join(".next", "static")]);
-  check("WOF: the bundle was copied whole into the Hangul data root, server-entry.js, server.js and .next/static included", copyProblems.length === 0, copyProblems);
-  if (copyProblems.length > 0) return;
+  check(`WOF: the bundle was copied whole to ${copy}, server-entry.js, server.js and .next/static included`, copyProblems.length === 0, copyProblems);
+  if (copyProblems.length > 0) {
+    for (const name of dependents) skip(name, "no WOF copy");
+    return;
+  }
   const publicFile = path.join(copy, "public", "wof-check.txt");
   mkdirSync(path.dirname(publicFile), { recursive: true });
   const publicText = "WOF-compressed by desktop/smoke/packaged-server.mjs (#123)\n".repeat(2048);
@@ -282,37 +337,56 @@ async function wofCheck() {
   const statics = largestFiles(path.join(copy, ".next", "static"), 3, 16 * 1024);
   const files = [publicFile, ...statics];
   const compacted = spawnSync("compact.exe", ["/c", "/exe:xpress4k", ...files], { encoding: "utf8", timeout: 120_000 });
-  const reparse = files.map((file) => {
+  const queries = files.map((file) => {
     const query = spawnSync("fsutil.exe", ["reparsepoint", "query", file], { encoding: "utf8", timeout: 60_000 });
-    // 0x80000017 is IO_REPARSE_TAG_WOF.
-    return { file: path.relative(copy, file), status: query.status, wof: /0x80000017/i.test(query.stdout ?? "") };
+    return { file: path.relative(copy, file), status: query.status, stdout: query.stdout ?? "", stderr: query.stderr ?? "" };
   });
-  check("WOF: compact /exe:xpress4k made the copy's files in public/ and .next/static/ reparse points (fsutil)", compacted.status === 0 && statics.length > 0 && reparse.every((r) => r.status === 0 && r.wof), {
-    compact: compacted.status,
-    reparse,
-  });
+  const problems = [...(statics.length === 0 ? ["no script or style sheet of 16 KiB in .next/static"] : []), ...lib.wofFileProblems(queries)];
+  const made = compacted.status === 0 && problems.length === 0;
+  const detail = {
+    volume: volumeInfo(path.parse(copy).root),
+    compact: { status: compacted.status, error: compacted.error?.code, stdout: bounded(compacted.stdout), stderr: bounded(compacted.stderr, 500) },
+    fsutil: queries.map(({ file, status, stdout, stderr }) => ({ file, status, stdout: bounded(stdout, 400), stderr: bounded(stderr, 200) })),
+    problems,
+  };
+  check(
+    "WOF control: compact /exe:xpress4k made each test file in public/ and .next/static/ a WOF file (fsutil shows tag 0x80000017 on every one)",
+    made,
+    made ? detail : `the runner made no WOF file — ${JSON.stringify(detail)}`,
+  );
+  if (!made) {
+    for (const name of dependents) skip(name, "no WOF file");
+    return;
+  }
   const run = start(setup("wof"), {}, copy);
   const ready = await awaitReady(run, "WOF start");
-  check("a start from the bundle with WOF-compressed files in public/ and .next/static/ is ready (no exit 24)", ready?.kind === "ready", ready ?? output(run));
-  if (ready?.kind !== "ready") return;
+  check(WOF_START, ready?.kind === "ready", ready ?? output(run));
+  if (ready?.kind !== "ready") {
+    for (const name of [WOF_SERVED, WOF_STOP, WOF_DENIED]) skip(name, "the WOF start wasn't ready");
+    return;
+  }
   const { local } = ready.ready;
   const servedPublic = await get(`${local}/wof-check.txt`);
   const staticFile = statics[0];
   const staticUrl = `${local}/_next/static/${path.relative(path.join(copy, ".next", "static"), staticFile).split(path.sep).join("/")}`;
   const servedStatic = await get(staticUrl);
   check(
-    "the WOF-compressed files are served as they were",
+    WOF_SERVED,
     servedPublic.status === 200 && servedPublic.body === publicText && servedStatic.status === 200 && servedStatic.body === readFileSync(staticFile, "utf8"),
     { public: servedPublic.status ?? servedPublic.error, static: servedStatic.status ?? servedStatic.error },
   );
   const exit = await stopAndWait(run, "WOF stop");
-  check("the WOF start's stop exits 0", exit.code === 0, exit);
-  noAccessDenied(run, "WOF start");
+  check(WOF_STOP, exit.code === 0, exit);
+  noAccessDenied(run, "WOF start", true);
 }
 
-function noAccessDenied(run, what) {
+/**
+ * No ERR_ACCESS_DENIED in a start's stderr: says something only about a start that became ready
+ * and served (`ran`), so it is skipped otherwise.
+ */
+function noAccessDenied(run, what, ran) {
   const text = run.stderr.join("");
-  check(`${what}: nothing under --permission was denied (no ERR_ACCESS_DENIED)`, !text.includes("ERR_ACCESS_DENIED"), text.slice(-2000));
+  gated(ran, `the ${what} wasn't ready`, `${what}: nothing under --permission was denied (no ERR_ACCESS_DENIED)`, !text.includes("ERR_ACCESS_DENIED"), text.slice(-2000));
 }
 
 async function main() {
@@ -342,8 +416,9 @@ async function main() {
     served: pinned.fingerprint,
     ready: sha256,
   });
+  // Says something only when PORT answers HTTPS: a closed port gives no answer either.
   const plain = await get(`http://127.0.0.1:${port}/`);
-  check("plain HTTP on PORT gets no answer", plain.status === undefined, plain.status ?? plain.error);
+  gated(pinned.status === 200, "PORT didn't answer the pinned HTTPS GET", "plain HTTP on PORT gets no answer", plain.status === undefined, plain.status ?? plain.error);
 
   const dataFiles = statSync(paths.database, { throwIfNoEntry: false });
   check("database created under the Hangul path", Boolean(dataFiles?.isFile()), paths.database);
@@ -359,7 +434,7 @@ async function main() {
   const firstExit = await stopAndWait(first, "first stop");
   check("response under way during the stop completed", flown.status === 200 && flown.body.includes("</html>"), flown.status ?? flown.error);
   check("IPC disconnect stops with exit 0", firstExit.code === 0, firstExit);
-  noAccessDenied(first, "first start");
+  noAccessDenied(first, "first start", true);
 
   // 3. A second start on the same data reuses the certificate.
   const second = start(paths);
@@ -368,7 +443,7 @@ async function main() {
   check("second start reused the certificate", again?.ready?.regenerated === false && again?.ready?.sha256 === sha256);
   const secondExit = await stopAndWait(second, "second stop");
   check("second stop exits 0", secondExit.code === 0, secondExit);
-  noAccessDenied(second, "second start");
+  noAccessDenied(second, "second start", again?.kind === "ready");
 
   // 4. Exits 20, 23 and 24 reach the parent.
   const lanHttp = start(setup("exit20"), { BJCP_LAN_HTTP: "1" });
