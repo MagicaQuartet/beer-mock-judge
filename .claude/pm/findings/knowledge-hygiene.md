@@ -36,7 +36,7 @@ Each class ends with how often it was seen and where; the review threads hold th
   - Stored data: say whether a new bound covers rows that predate it, and what happens to a legacy row already over it ("every row written since PR #N").
   - Version facts: name each Node version that ran, never a range, beside the claim in every place it lands, code comments included. Name the docs or source as the origin of the rest, after reading the API's history table on nodejs.org. Reread every version claim in the commit that records this rule too.
   - Addresses: name a check's real scope ("loopback") and its exceptions together.
-  - Remedies: grep each exit code's remedies in every verb form, `지[우운워웁]|삭제|설치|업데이트`.
+  - Remedies: grep each exit code's remedies in every verb form after stripping negations, `지[우운울웠워웁]|제거|삭제|설치|업데이트|업그레이드`; the narrower `지[우운워웁]` class misses 지울, 지웠, 제거 and 업그레이드 (`privacy-copy.md`, #121).
 
   — Seen 9×: PR #45, #49, #70, #73 (twice), #78, #92, #119
 - **A merge in an address round changed content without either parent saying so.** Review a merge's own changes with `git show --cc <merge>`, and keep a merge to conflict resolution, with anything new in its own commit. — Seen 1×: PR #78
