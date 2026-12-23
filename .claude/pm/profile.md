@@ -115,7 +115,7 @@ Light tier: on
 
 ## Knowledge budgets
 
-Overrides of the pm-loop default word budgets (`commands/pm-loop.md`, Knowledge §5), each set at the store's curated size and measured with `wc -w` (#114):
+Overrides of the default word budgets in the pm-loop plugin's `commands/pm-loop.md` (Knowledge §5), each set at the store's curated size and measured with `wc -w` (#114):
 
-- `.claude/pm/profile.md`: 1,759 — the risk classes (356 words) and the agent-safety rules (223) are routing and safety rules that can't be shortened without changing either.
+- `.claude/pm/profile.md`: 1,762 — the risk classes (356 words) and the agent-safety rules (223) are routing and safety rules that can't be shortened without changing either.
 - `.claude/pm/knowledge/decisions.md`: 5,946 — 60 active decisions, each keeping its rule, reason, rejected options, accepted risks, open legal-check items and duties; the full records are in `decisions-archive.md`.
