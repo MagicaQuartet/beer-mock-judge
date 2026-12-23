@@ -287,11 +287,15 @@ function powershell(script, env, timeout = 60_000) {
 }
 
 /**
- * A volume's file system (`fsutil fsinfo volumeinfo`), for the WOF check's detail: WOF needs NTFS
- * and the WOF driver on that volume.
+ * A volume's file system (`DriveInfo.DriveFormat`, through PowerShell), for the WOF check's detail:
+ * WOF needs NTFS and the WOF driver on that volume. Not `fsutil fsinfo volumeinfo`, which failed
+ * with Error 3 for C:\ and D:\ spawned from here on the runner (gotchas/tooling.md). The drive goes
+ * in through the environment, never into the script's text.
  */
 function volumeInfo(drive) {
-  const info = spawnSync("fsutil.exe", ["fsinfo", "volumeinfo", drive], { encoding: "utf8", timeout: 60_000 });
+  const info = powershell("$ErrorActionPreference = 'Stop'; 'FS ' + [System.IO.DriveInfo]::new([Environment]::GetEnvironmentVariable('SMOKE_DRIVE')).DriveFormat", {
+    SMOKE_DRIVE: drive,
+  });
   const fileSystem = lib.fileSystemName(info.stdout ?? "");
   return { drive, status: info.status, fileSystem, ...(fileSystem === null ? { stdout: bounded(info.stdout, 500), stderr: bounded(info.stderr, 500) } : {}) };
 }

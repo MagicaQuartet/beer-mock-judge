@@ -1,6 +1,6 @@
 // What the CI smoke and its drivers judge (#123): the driver's plan, a dialog's server message, a
 // DACL, the smoke's failure ledger, the folders a driver may remove and the copies it makes, and
-// the WOF and spellcheck controls' verdicts.
+// the WOF and spellcheck controls' verdicts, and a drive's file system.
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -432,12 +432,15 @@ describe("wofFileProblems (the WOF control: compact's [OK] and each file's store
   });
 });
 
-describe("fileSystemName (fsutil fsinfo volumeinfo)", () => {
-  it("reads the File System Name line, or null without one", () => {
-    const info = "Volume Name : Windows\r\nVolume Serial Number : 0x1234\r\nMax Component Length : 255\r\nFile System Name : NTFS\r\nIs ReadWrite\r\n";
-    expect(fileSystemName(info)).toBe("NTFS");
-    expect(fileSystemName("File System Name : ReFS\n")).toBe("ReFS");
-    expect(fileSystemName("Error:  Access is denied.\r\n")).toBeNull();
+describe("fileSystemName (DriveInfo.DriveFormat through PowerShell)", () => {
+  it("reads the FS line, or null without one", () => {
+    expect(fileSystemName("FS NTFS\r\n")).toBe("NTFS");
+    expect(fileSystemName("FS ReFS\n")).toBe("ReFS");
+    expect(fileSystemName("")).toBeNull();
+    // Only a whole line of its own: not "FS" inside another line, nor with more after the name.
+    expect(fileSystemName("Cannot read FS of the drive\r\n")).toBeNull();
+    expect(fileSystemName("FS NTFS (not ready)\r\n")).toBeNull();
+    expect(fileSystemName("Exception calling \".ctor\" with \"1\" argument(s): \"The device is not ready.\"\r\n")).toBeNull();
   });
 });
 

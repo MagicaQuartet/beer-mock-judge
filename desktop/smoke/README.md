@@ -99,7 +99,7 @@ space, under the temporary folder on macOS and under the account's real
   (`wofFileProblems`). Not a reparse tag: while the WOF filter runs, a WOF
   file shows none, so `fsutil reparsepoint query` is only a diagnostic line.
   The control's detail holds compact's output, the sizes read and the
-  volume's file system (`fsutil fsinfo volumeinfo`), and a line before it gives
+  volume's file system (`DriveInfo.DriveFormat`), and a line before it gives
   the runner's work drive's file system. When the control fails, its `FAIL`
   says the runner showed no WOF-compressed file, and the start, its served
   files, its stop and its `ERR_ACCESS_DENIED` check are skipped. Otherwise

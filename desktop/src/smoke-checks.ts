@@ -332,9 +332,9 @@ export function wofFileProblems(compact: { status: number | null; stdout: string
   return problems;
 }
 
-/** The volume's file system from `fsutil fsinfo volumeinfo <drive>` (its "File System Name" line), or null without one. */
-export function fileSystemName(volumeInfo: string): string | null {
-  return /^\s*File System Name\s*:\s*(\S+)\s*$/im.exec(volumeInfo)?.[1] ?? null;
+/** The volume's file system from PowerShell's `FS <name>` line (`DriveInfo.DriveFormat`), or null without one. */
+export function fileSystemName(output: string): string | null {
+  return /^FS (\S+)\s*$/m.exec(output)?.[1] ?? null;
 }
 
 /**
