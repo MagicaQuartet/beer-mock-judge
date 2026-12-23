@@ -75,7 +75,7 @@ export function SignupForm({ next }: { next: string }) {
           않습니다. 계정을 삭제하면 이 정보와 심사 방 참가 기록, 작성한 채점표와 수정 이력, 첨삭, 가져온 기록이
           즉시 파기되며, 나나 같은 방 참가자가 이미 내려받은 기록 파일(내 아이디와 채점표, 첨삭이 들어 있을 수 있음)은 삭제되지
           않습니다. 그런 파일을 다른 회원이 이 서비스에 가져온 기록도 그 회원이 계정을 삭제할 때까지 남습니다. 다만{" "}
-          {KEPT_ROOM_TEXT_SUMMARY} 삭제한 정보가 백업이나 로그 등에 한동안 남을 수 있는 경우는{" "}
+          {KEPT_ROOM_TEXT_SUMMARY} 삭제한 정보가 백업이나 로그 등에 남을 수 있는 경우와 그 기간은{" "}
           <Link href="/privacy" className="underline underline-offset-2">
             개인정보 처리방침
           </Link>{" "}

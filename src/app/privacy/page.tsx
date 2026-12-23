@@ -14,12 +14,14 @@ const linkClass = "underline underline-offset-2";
 // (`sessionCookieSecure`, and `SESSION_TTL_MS` behind §6's "30일"),
 // src/lib/rooms/account-deletion.ts and, for §6's HTTPS bullets, the
 // standalone entry's `BJCP_TLS_DIR` (src/lib/standalone/entry.ts, tls.ts).
-// §3's desktop-app items (the app folder and what uninstalling leaves, the
-// log, the backup and its work folder, Time Machine, SQLite's temporary
-// copy) follow desktop/src (constants.ts, paths.ts, log.ts, backup.ts), and
-// desktop/src/privacy-copy.test.ts ties their names and numbers to it; §3's
-// "백업 파일", §4 and §8 say what backup.ts's cloud-sync copy says.
-// Update both together.
+// §3's desktop-app items (the app data folder, userData, and what
+// uninstalling leaves, the log, the backup and its work folder, Time
+// Machine, SQLite's temporary copy) follow desktop/src (constants.ts,
+// paths.ts, log.ts, backup.ts), and desktop/src/privacy-copy.test.ts ties
+// their names and numbers to it. "앱 데이터 폴더" is userData; the desktop
+// dialogs' "앱 폴더" is the install folder, so this page never says it bare.
+// §3's "백업 파일" and §4 say what backup.ts's cloud-sync refusal does
+// (decision D1'); §8 only points to §3. Update both together.
 export default function PrivacyPage() {
   return (
     <article className="mx-auto flex max-w-2xl flex-col gap-6 text-sm leading-relaxed">
@@ -84,7 +86,7 @@ export default function PrivacyPage() {
         <h2 className="text-lg font-bold">3. 보유 기간 및 파기</h2>
         <p>
           회원 정보는 회원 탈퇴(계정 삭제) 시 데이터베이스에서 즉시 삭제하는 방식으로 파기합니다. 데이터베이스는
-          서비스를 실행한 컴퓨터에 있으며, 데스크톱 앱에서는 앱 폴더(macOS는{" "}
+          서비스를 실행한 컴퓨터에 있으며, 데스크톱 앱에서는 앱 데이터 폴더(macOS는{" "}
           <code>~/Library/Application Support/BeerMockJudge</code>, Windows는{" "}
           <code>%LOCALAPPDATA%\BeerMockJudge</code>) 안의 데이터 폴더(data)에 있습니다. 계정을 삭제하면
           다음과 같이 처리됩니다.
@@ -137,22 +139,23 @@ export default function PrivacyPage() {
           <li>
             백업 파일: 데스크톱 앱의 &ldquo;백업 만들기&rdquo;로 만든 파일에는 만든 시점의 모든 회원 정보와 심사 기록이
             들어 있으며, 서비스를 실행한 사람이 고른 폴더에 저장되어 그 사람이 직접 지울 때까지 남습니다. 서비스는 이
-            파일을 관리하거나 삭제하지 않습니다. 고른 폴더가 iCloud Drive, OneDrive, Dropbox, Google Drive 같은
-            클라우드 저장 서비스와 동기화되는 폴더라면 이 파일은 그 클라우드 서비스에도 올라가 보관됩니다. 앱은 그런
-            폴더로 보이는 곳에 저장하기 전에 다시 묻고(기본 선택은 취소) 동기화되지 않는 폴더에 저장하도록 안내하지만,
-            실행한 사람은 그래도 저장할 수 있습니다. 폴더 경로로는 알아볼 수 없는 동기화(macOS의 데스크톱과 문서 폴더를
-            iCloud에 동기화하는 경우 등)는 묻지 않고 저장합니다. 클라우드에 올라간 파일은 실행한 사람이 동기화되는 폴더
-            밖으로 옮기고 그 클라우드 서비스의 휴지통과 이전 버전에서도 지워야 없어지며, 지울 수 없는 사본은 그 클라우드
-            서비스가 정한 보관 기간 동안 남습니다.
+            파일을 관리하거나 삭제하지 않습니다. 앱은 iCloud Drive, OneDrive, Dropbox, Google Drive 같은 클라우드 저장
+            서비스와 동기화되는 폴더로 보이는 곳에는 이 파일을 저장하지 않습니다. 다만 폴더 경로로는 알아볼 수 없는
+            동기화(macOS의 데스크톱과 문서 폴더를 iCloud에 동기화하는 경우 등)는 알아보지 못해 저장하며, 그런 폴더에 저장된
+            파일은 그 클라우드 서비스에도 올라갑니다. 앱은 저장한 뒤 그런 폴더라면 바로 옮기라고 안내합니다. 클라우드에
+            올라간 파일은 실행한 사람이 동기화되는 폴더 밖으로 옮기고 그 클라우드 서비스의 휴지통과 이전 버전에서도 지워야
+            없어지며, 지울 수 없는 사본은 그 클라우드 서비스가 정한 보관 기간 동안 남습니다. 실행한 사람이 다른 도구(클라우드
+            백업, 동기화 등)로 이 파일이나 데이터베이스를 클라우드 서비스에 복사하는 것은 그 사람이 하는 처리 위탁이나
+            국외 이전이며, 그 책임은 실행한 사람에게 있습니다(4항).
           </li>
           <li>
-            백업 작업 폴더: &ldquo;백업 만들기&rdquo;는 백업 파일을 쓰는 동안 앱 폴더 안의 작업 폴더(이름이 .backup-work-로
+            백업 작업 폴더: &ldquo;백업 만들기&rdquo;는 백업 파일을 쓰는 동안 앱 데이터 폴더 안의 작업 폴더(이름이 .backup-work-로
             시작)에 데이터베이스 전체의 사본을 잠시 만들고, 백업이 끝나거나 실패하면 지웁니다. 백업 도중 앱이 멈춰 남은
             작업 폴더는 다음에 앱을 시작하거나 백업할 때 지우며, 그때도 지우지 못하면 그다음에 다시 시도합니다. 지우기만
             할 뿐 덮어쓰지는 않습니다.
           </li>
           <li>
-            앱 로그: 데스크톱 앱은 문제를 알리는 데 쓰는 로그 파일(앱 폴더의 logs/main.log)에 서버의 출력과 앱의 동작을
+            앱 로그: 데스크톱 앱은 문제를 알리는 데 쓰는 로그 파일(앱 데이터 폴더의 logs/main.log)에 서버의 출력과 앱의 동작을
             기록합니다. 홈 폴더의 경로는 ~로 바꿔 적지만, 서버의 오류 메시지에는 회원이 입력한 내용 등 회원 정보가
             들어갈 수 있습니다. 로그 파일이 1MB가 되면 새 파일로 넘어가며 최근 파일 3개만 남기고 더 오래된 파일은
             지웁니다(덮어쓰지는 않습니다). 그래서 로그에 적힌 내용은 나중에 쌓이는 기록에 밀려 이 3개 파일에서 빠질
@@ -161,18 +164,18 @@ export default function PrivacyPage() {
             안내합니다.
           </li>
           <li>
-            운영체제의 백업: 서비스를 실행한 컴퓨터의 백업 기능(macOS의 Time Machine 등)이 앱 폴더나 데이터베이스를
+            운영체제의 백업: 서비스를 실행한 컴퓨터의 백업 기능(macOS의 Time Machine 등)이 앱 데이터 폴더나 데이터베이스를
             복사했다면, 그 사본은 그 백업 기능의 보관 기간을 따릅니다. 데스크톱 앱은 실행할 때마다 HTTPS 인증서
             폴더(tls)와 로그인 쿠키가 든 폴더(session-data)를 Time Machine 백업에서 제외하지만, 데이터 폴더와 로그는
             제외하지 않습니다. 다른 백업 도구나 Windows의 백업은 이 두 폴더도 복사할 수 있습니다.
           </li>
           <li>
-            앱 삭제: 데스크톱 앱을 삭제해도 앱 폴더와 그 안의 파일은 지워지지 않습니다. 데이터 폴더(data: 회원 정보와
+            앱 삭제: 데스크톱 앱을 삭제해도 앱 데이터 폴더와 그 안의 파일은 지워지지 않습니다. 데이터 폴더(data: 회원 정보와
             심사 기록이 든 데이터베이스와 업데이트 전 백업, SQLite의 임시 폴더 sqlite-tmp), HTTPS 인증서 폴더(tls:
             인증서와 개인 키), 로그 폴더(logs), 로그인 쿠키가 든 폴더(session-data: 이 컴퓨터의 앱 창에서 로그인한
             계정의 쿠키가 암호화되지 않은 채 들어 있으며, 로그아웃하거나 계정을 삭제하거나 로그인한 지 30일이 지날
             때까지 로그인에 쓰일 수 있음), 설정 파일(settings.json)과 백업 도중 남은 작업 폴더(.backup-work-…)가 모두
-            그대로 남습니다. 정보를 모두 지우려면 서비스를 실행한 사람이 앱 폴더 전체를 직접 삭제해야 합니다.
+            그대로 남습니다. 정보를 모두 지우려면 서비스를 실행한 사람이 앱 데이터 폴더 전체를 직접 삭제해야 합니다.
           </li>
         </ul>
       </section>
@@ -180,9 +183,11 @@ export default function PrivacyPage() {
       <section className="flex flex-col gap-2">
         <h2 className="text-lg font-bold">4. 제3자 제공 및 처리 위탁</h2>
         <p>
-          서비스는 개인정보를 제3자에게 제공하거나 처리를 위탁하지 않습니다. 다만 서비스를 실행한 사람이 데스크톱
-          앱의 백업 파일을 클라우드 저장 서비스와 동기화되는 폴더에 저장하면, 모든 회원의 정보가 든 그 파일이 그
-          클라우드 서비스에 보관됩니다(3항의 &ldquo;백업 파일&rdquo; 참고).
+          서비스는 개인정보를 제3자에게 제공하거나 처리를 위탁하지 않습니다. 데스크톱 앱도 백업 파일을 클라우드 저장
+          서비스와 동기화되는 폴더로 보이는 곳에는 저장하지 않습니다(앱이 알아보지 못하는 동기화는 3항의 &ldquo;백업
+          파일&rdquo; 참고). 이는 서비스가 하는 처리에 대한 것입니다. 서비스를 실행한 사람이 다른 도구(클라우드 백업,
+          동기화 등)로 데이터베이스나 백업 파일을 복사해 클라우드 서비스 등에 맡기면 그것은 그 사람이 하는 처리
+          위탁이나 국외 이전이며, 그 책임은 실행한 사람에게 있습니다.
         </p>
       </section>
 
@@ -197,8 +202,8 @@ export default function PrivacyPage() {
             <Link href="/account" className={linkClass}>
               내 계정
             </Link>{" "}
-            페이지에서 비밀번호를 다시 입력하면 계정을 즉시 삭제할 수 있습니다. 삭제한 뒤에도 정보가 한동안 남을 수
-            있는 사본과 기록은 3항에 적혀 있습니다.
+            페이지에서 비밀번호를 다시 입력하면 계정을 즉시 삭제할 수 있습니다. 삭제한 뒤에도 정보가 남을 수 있는
+            사본과 기록, 그리고 그 보관 기간은 3항에 적혀 있습니다.
           </li>
           <li>열람, 정정, 처리정지 등 그 밖의 요구: 아래 문의처로 요청해 주세요.</li>
         </ul>
@@ -261,8 +266,9 @@ export default function PrivacyPage() {
           이 서비스는 실행한 컴퓨터마다 따로 운영됩니다. 모임에서 노트북 한 대를 서버로 쓰는 경우처럼 누군가 자기
           컴퓨터에서 이 서비스를 실행하면, 회원 정보와 심사 기록은 그 컴퓨터의 데이터베이스에 저장되며 서비스는 이를
           개발자나 제3자에게 보내지 않습니다(참가자가 직접 내려받는 기록 파일은 1항, 그 컴퓨터에 남는 사본과 기록,
-          실행한 사람이 만들어 보관하는 백업 파일은 3항 참고). 서비스 개발자는 다른 사람이 실행한 서비스의 정보를
-          받지 않으므로 그 정보를 열람, 정정, 삭제할 수 없습니다.
+          실행한 사람이 만들어 보관하는 백업 파일은 3항 참고). 서비스 개발자는, 실행한 사람이 문제를 알리며 보낸
+          로그(3항의 &ldquo;앱 로그&rdquo;)에 들어 있는 경우를 빼면, 다른 사람이 실행한 서비스의 정보를 받지 않으므로 그
+          정보를 열람, 정정, 삭제할 수 없습니다.
         </p>
         <ul className="list-disc pl-5">
           <li>운영자 및 개인정보 보호책임자: 지금 이용하는 이 서비스를 실행한 사람</li>
@@ -317,10 +323,14 @@ export default function PrivacyPage() {
             계정 삭제 때나 데스크톱 앱을 시작할 때 다시 정리, 임시 파일과 저장 장치 내부의 이전 기록은 제외) 추가
           </li>
           <li>
-            2026년 12월 23일: 보유 기간에 데스크톱 앱의 앱 폴더와 임시 파일이 만들어지는 곳, 업데이트 전 백업의 14일은 그
-            컴퓨터의 시계로 셈, 백업 파일을 클라우드와 동기화되는 폴더에 저장하면 그 클라우드 서비스에 보관됨(4항과 8항에도
-            안내), 백업 작업 폴더, 앱 로그(회원 정보가 들어갈 수 있고 계정이나 앱을 삭제해도 남음), Time Machine에서 제외하는
-            폴더(인증서 폴더와 로그인 쿠키가 든 폴더), 앱을 삭제해도 앱 폴더 전체가 남음 추가
+            2026년 12월 23일: 보유 기간에 데스크톱 앱의 앱 데이터 폴더와 임시 파일이 만들어지는 곳, 업데이트 전 백업의
+            14일은 그 컴퓨터의 시계로 셈, 백업 파일(앱은 클라우드와 동기화되는 폴더로 보이는 곳에 저장하지 않으며, 알아보지
+            못한 동기화 폴더에 저장된 파일은 그 클라우드 서비스에 올라감), 백업 작업 폴더, 앱 로그(회원 정보가 들어갈 수
+            있고 계정이나 앱을 삭제해도 남음), Time Machine에서 제외하는 폴더(인증서 폴더와 로그인 쿠키가 든 폴더), 앱을
+            삭제해도 앱 데이터 폴더 전체가 남음 추가. 8항의 &ldquo;실행한 컴퓨터의 데이터베이스에만 저장&rdquo;(2026년
+            12월 11일)을 철회하고 3항의 사본과 기록을 가리키도록 변경, 8항에 실행한 사람이 문제를 알리며 보낸 로그는
+            개발자가 받을 수 있음 추가, 4항의 &ldquo;처리를 위탁하지 않음&rdquo;을 서비스가 하는 처리로 좁히고 실행한
+            사람이 다른 도구로 클라우드 서비스 등에 맡기는 사본은 그 사람의 처리 위탁이나 국외 이전임을 추가
           </li>
         </ul>
       </section>
