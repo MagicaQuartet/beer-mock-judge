@@ -73,7 +73,7 @@ Rooms (#11–#14): who may read or change what, in which room and entry status, 
 
 All user-generated text is rendered escaped (no raw HTML).
 
-- Named sensitive flows: account deletion (including room cleanup: `knowledge/invariants/rooms/account-deletion.md`), login return-to redirect (`knowledge/invariants/auth/sessions-and-login.md`), invite join, scoresheet visibility (blind phase), sheet submit/revise, and head-judge-only transitions (start, finalize, close, terminate). The double-execution and room-status guards: `knowledge/invariants/rooms/authorization.md`.
+- Named sensitive flows: account deletion (including room cleanup: `knowledge/invariants/rooms/account-deletion.md`), login return-to redirect (`knowledge/invariants/auth/sessions-and-login.md`), invite join, scoresheet visibility (blind phase), sheet submit/revise, and head-judge-only transitions (start, finalize, close, terminate). The room-status guards: `knowledge/invariants/rooms/authorization.md`; the double-execution guard: `knowledge/invariants/rooms/sheets.md`.
 
 ## Risk classes
 
