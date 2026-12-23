@@ -1,6 +1,6 @@
 # Rooms: sheet integrity, input bounds and `Room.version`
 
-Triggers: scoresheet, draft, revision, `ScoresheetRevision`, `MAX_REVISIONS`, `NO_CHANGE`, `scoreTotal`, `parseSheet`, descriptors (`DESCRIPTOR_KEYS`), a comment or note cap, `cleanUserText`, `consensusSchema`, the range warning's acknowledgement key, `closeRoom` order, `defaultRanking`, a room, entry or participant cap, `NOTE_MAX`, `parseCritiqueNotes`, a double-execution guard ("이미 처리되었습니다"), `maybeReveal`, `Room.version`, `bumpVersion`, polling, `@updatedAt` on `Room`.
+Triggers: scoresheet, draft, revision, `ScoresheetRevision`, `MAX_REVISIONS`, `NO_CHANGE`, `scoreTotal`, `parseSheet`, descriptors (`DESCRIPTOR_KEYS`), a comment or note cap, `cleanUserText`, `consensusSchema`, the range warning's acknowledgement key (`finalizeEntry`), `closeRoom` order, `defaultRanking`, a room, entry or participant cap, `NOTE_MAX`, `parseCritiqueNotes`, a double-execution guard ("이미 처리되었습니다"), `maybeReveal`, `Room.version`, `bumpVersion`, polling, `@updatedAt` on `Room`.
 
 Part of the rooms invariants (index: `../rooms.md`).
 

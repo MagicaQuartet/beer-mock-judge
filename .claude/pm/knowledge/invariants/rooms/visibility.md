@@ -1,6 +1,6 @@
 # Rooms: model and visibility
 
-Triggers: room or entry status, TERMINATED, `terminateRoom`, leave/remove/forced reveal, `maybeReveal`, `getRoomView`, `canViewSheet`, `canViewEntryResults`, `visibleEntryResults`, `rankingScore`, consensus or place shown, spread, a value derived from sheets, critique visibility (`canViewCritiques`, `critiquesFor`, `allCritiques`, `loadCritiques`), the polling route, `RoomPoller`, a solo room's results.
+Triggers: room or entry status, TERMINATED, `terminateRoom`, leave/remove/forced reveal, `maybeReveal`, `getRoomView`, `canViewSheet`, `canViewEntryResults`, `visibleEntryResults`, `rankingScore`, consensus or place shown, spread, a value derived from sheets, critique visibility (`canViewCritiques`, `critiquesFor`, `allCritiques`, `loadCritiques`, `canViewArchivedCritiques`), `SheetCritique`, `CritiqueForm`, `CritiqueBlock`, the polling route, `RoomPoller`, a solo room's results.
 
 Part of the rooms invariants (index: `../rooms.md`). Design source: the #11 brief as amended by the human's erratum (https://github.com/MagicaQuartet/beer-mock-judge/issues/11#issuecomment-6258862845); where they disagree, the erratum wins.
 
