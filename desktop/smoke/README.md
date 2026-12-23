@@ -43,10 +43,11 @@ A check fails closed:
 The drivers remove only folders inside `RUNNER_TEMP` or the temporary folder,
 never the home folder or one holding it (`scratchRemovalProblem`), checked
 before anything runs. The one exception is the WOF copy's folder,
-`bmj-wof-check` right under the real `%LOCALAPPDATA%` (`wofCheckFolder`),
-that folder exactly and only on a runner (`RUNNER_TEMP` set). They copy folders through Node's JS walk
-(`copyFolderProblems`): Node 22.24.0's native folder copy writes a non-ASCII
-destination to a mis-encoded sibling on Windows (`gotchas/tooling.md`).
+`bmj-wof-check` right under the real `%LOCALAPPDATA%` (`wofCheckFolder`): that
+folder exactly, only on a runner (`RUNNER_TEMP` set), and judged by its real
+path too. They copy folders through Node's JS walk (`copyFolderProblems`):
+Node 22.24.0's native folder copy writes a non-ASCII destination to a
+mis-encoded sibling on Windows (`gotchas/tooling.md`).
 
 Each step runs even when an earlier one failed, so one failure doesn't hide
 the rest. On failure the job uploads the in-app smoke's reports and logs
@@ -157,9 +158,9 @@ On Windows CI it runs with the options below.
 
   The app must show exit 21's dialog and log line, answer 종료, and quit by
   itself with 0. The file must be left byte for byte (a `SKIP` unless the app
-  saw exit 21). The driver kills this
-  launch after 180 s; the app's own watchdog for a planted failure ends it
-  after 120 s, so the app writes the report first.
+  saw exit 21). The driver kills this launch after 180 s; the app's own
+  watchdog for a planted failure ends it after 120 s, so the app writes the
+  report first.
 
 ### The in-app smoke (`src/smoke.ts`)
 
