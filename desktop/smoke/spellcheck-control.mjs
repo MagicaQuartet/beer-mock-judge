@@ -11,7 +11,8 @@
 // bare main under the npm Electron (userData in --dir), touches
 // session.defaultSession at `ready` as main.ts does, and records the session's
 // spellcheck events for up to 30 s. It fails unless the download began: if it
-// can't show one on the runner, the in-app check shows nothing either.
+// can't show one on the runner, the in-app check shows nothing either, and
+// run-app.mjs, which reads this result (--spellcheck-control), skips it.
 //
 // It empties --dir first, so it takes only a folder inside RUNNER_TEMP or the
 // OS's temporary folder (`scratchRemovalProblem`, from build/smoke-lib.js,
@@ -105,12 +106,19 @@ const exit = await new Promise((resolve) => {
 });
 clearTimeout(timer);
 
+// The same verdict run-app.mjs gives this result before it counts the in-app check (--spellcheck-control).
 const resultFile = path.join(dir, "spellcheck-control.json");
-const result = existsSync(resultFile) ? JSON.parse(readFileSync(resultFile, "utf8")) : null;
+const text = existsSync(resultFile) ? readFileSync(resultFile, "utf8") : null;
+const problem = lib.spellcheckControlProblem(text, lang);
+let result = text;
+try {
+  result = text === null ? null : JSON.parse(text);
+} catch {
+  // Shown as it was written.
+}
 const dictionaries = path.join(dir, "userData", "Dictionaries");
-const detail = { exit, timedOut, result, dictionaries: existsSync(dictionaries) ? readdirSync(dictionaries) : null };
-const began = result?.events?.some((e) => e.event === "spellcheck-dictionary-download-begin") === true;
-const ok = !timedOut && result !== null && String(result.locale).startsWith(lang) && began;
+const detail = { exit, timedOut, problem, result, dictionaries: existsSync(dictionaries) ? readdirSync(dictionaries) : null };
+const ok = !timedOut && problem === null;
 process.stdout.write(
   `${ok ? "PASS" : "FAIL"} spellcheck control: the npm Electron with --lang=${lang} and no setSpellCheckerLanguages([]) begins a dictionary download — ${JSON.stringify(detail)}\n`,
 );

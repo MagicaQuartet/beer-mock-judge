@@ -63,7 +63,8 @@ export type SmokeHooks = {
   finish(): void;
 };
 
-type Check = { name: string; ok: boolean; detail?: unknown };
+/** One check; `skipped` names the failed control it depends on (then `ok` is false, so the report isn't ok). */
+type Check = { name: string; ok: boolean; detail?: unknown; skipped?: string };
 
 type SeenFailure = { what: string; exit: UnaskedExit; dialog: FailureDialog; at: number; allowedOrigin: string | null };
 
@@ -179,6 +180,14 @@ export function startSmoke(options: {
   let written = false;
 
   const check = (name: string, ok: boolean, detail?: unknown) => checks.push({ name, ok, ...(detail === undefined ? {} : { detail }) });
+  /**
+   * `check`, or, when its control failed (`controlOk`, itself a failed check), a skip: never a
+   * pass. The driver prints it as SKIP.
+   */
+  const gated = (controlOk: boolean, reason: string, name: string, ok: boolean, detail?: unknown) => {
+    if (controlOk) check(name, ok, detail);
+    else checks.push({ name, ok: false, skipped: reason });
+  };
   const home = os.homedir();
   /** Whether `text` holds the home folder: on Windows in either case, with \ and / alike (as `homeRedactor`). */
   const windowsForm = (text: string) => text.replaceAll("/", "\\").toLowerCase();
@@ -520,8 +529,11 @@ export function startSmoke(options: {
     );
     await js(`location.href = "https://example.com/smoke-navigate"; true`).catch(() => undefined);
     await delay(1500);
-    check("external navigation stays out of the window", window.webContents.getURL() === before, window.webContents.getURL());
-    check("external navigation goes to the system browser", external.includes("https://example.com/smoke-navigate"), external);
+    // The system browser getting the address shows the navigation was asked for and handled; only
+    // then does "stays out of the window" say anything.
+    const sentOut = external.includes("https://example.com/smoke-navigate");
+    check("external navigation goes to the system browser", sentOut, external);
+    gated(sentOut, "the navigation never reached the app's handler", "external navigation stays out of the window", window.webContents.getURL() === before, window.webContents.getURL());
     const opened = await js<boolean>(`window.open("https://example.org/smoke-open") === null`);
     await delay(1000);
     check("window.open is denied", opened && BrowserWindow.getAllWindows().length === 1);
@@ -735,14 +747,18 @@ export function startSmoke(options: {
     }
     if (process.platform === "darwin") {
       // `tmutil isexcluded` says [Excluded] for anything below an excluded folder, and the runner's
-      // temporary folders may be one: the folder's own attribute is what the app set.
+      // temporary folders may be one: the folder's own attribute is what the app set. The control
+      // first: an attribute read that finds one on logs/ too says nothing about the others.
+      const control = await ownExclusion(paths.logs);
+      check("logs/ has no exclusion attribute of its own (the control)", !control, { tmutil: await tmutilExcluded(paths.logs), ownAttribute: control });
       for (const folder of [paths.tls, paths.sessionData]) {
         const answer = await tmutilExcluded(folder);
         const own = await ownExclusion(folder);
-        check(`${path.basename(folder)}/ is excluded from Time Machine by its own attribute`, answer.startsWith("[Excluded]") && own, { tmutil: answer, ownAttribute: own });
+        gated(!control, "logs/ carries the attribute too", `${path.basename(folder)}/ is excluded from Time Machine by its own attribute`, answer.startsWith("[Excluded]") && own, {
+          tmutil: answer,
+          ownAttribute: own,
+        });
       }
-      const control = await ownExclusion(paths.logs);
-      check("logs/ has no exclusion attribute of its own (the control)", !control, { tmutil: await tmutilExcluded(paths.logs), ownAttribute: control });
     }
     options.logEvent(`smoke: home ${home} log ${paths.log}`);
     const logText = readLog();
@@ -782,13 +798,16 @@ export function startSmoke(options: {
       ["userData", path.join(paths.userData, "b.db")],
       ["the data folder", path.join(paths.data, "b.db")],
     ];
+    let allRefused = true;
     for (const [where, target] of protectedTargets) {
       const refusal = targets.refusal(target);
+      allRefused &&= refusal?.overlap.kind === "inside";
       check(`a backup in ${where} is refused as inside a protected folder`, refusal?.overlap.kind === "inside", { target, overlap: refusal?.overlap ?? null });
     }
+    // A check that refuses nothing would pass this too: it counts only once the refusals above came.
     const free = path.join(dir, "b.db");
     const freeRefusal = targets.refusal(free);
-    check("a backup in the smoke folder passes", freeRefusal === null, { target: free, overlap: freeRefusal?.overlap ?? null });
+    gated(allRefused, "a protected folder wasn't refused", "a backup in the smoke folder passes", freeRefusal === null, { target: free, overlap: freeRefusal?.overlap ?? null });
 
     // 7. writeBackup in this app's Node: node:sqlite, and the copy written through the file it
     //    reserved (on Windows, that file's fstat and lstat identities must agree).

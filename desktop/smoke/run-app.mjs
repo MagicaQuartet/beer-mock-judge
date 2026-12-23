@@ -4,7 +4,8 @@
 // closed.
 //
 //   node smoke/run-app.mjs --app <packaged executable> --dir <absolute folder> [--timeout <s>]
-//                          [--profile <absolute folder>] [--lang <code>] [--refusal-dir <absolute folder>]
+//                          [--profile <absolute folder>] [--lang <code> --spellcheck-control <its JSON>]
+//                          [--refusal-dir <absolute folder>]
 //
 // Starts the app with BEER_MOCK_JUDGE_SMOKE_DIR=<dir>, which keeps its data in
 // <dir>/BeerMockJudge and runs src/smoke.ts inside it. Its checks, in order
@@ -57,6 +58,14 @@
 //
 // --lang <code>: launches with Chromium's --lang=<code>, whose locale picks
 // the spellcheck dictionary a session queues (Windows downloads a missing one).
+// It needs --spellcheck-control, the JSON spellcheck-control.mjs wrote in an
+// earlier step: the app's "no download" check counts only when that control
+// shows a download (`spellcheckControlProblem`, a check here too), and is a
+// SKIP otherwise.
+//
+// A check whose control or precondition failed is printed as SKIP, never PASS
+// (that one's own FAIL counts): the one-launch-line check needs the second
+// launch to have run, and the planted file's check needs exit 21 to have come.
 //
 // --refusal-dir: after the main run, one more launch on a fresh smoke folder
 // there, with a file that isn't a database planted as the database and a plan
@@ -98,9 +107,11 @@ const dir = arg("--dir");
 const timeoutMs = Number(arg("--timeout", "360")) * 1000;
 const profile = folderArg("--profile");
 const lang = arg("--lang", "");
+const spellcheckControl = arg("--spellcheck-control", "");
 const refusalDir = folderArg("--refusal-dir");
 if (!path.isAbsolute(dir)) throw new Error("--dir must be absolute");
 if (lang !== "" && !/^[a-z]{2,3}(-[A-Z]{2})?$/.test(lang)) throw new Error("--lang must be a locale such as ko or en-US");
+if (lang !== "" && spellcheckControl === "") throw new Error("--lang needs --spellcheck-control <the JSON spellcheck-control.mjs wrote>");
 const appArgs = lang === "" ? [] : [`--lang=${lang}`];
 
 let failures = 0;
@@ -110,6 +121,10 @@ const check = (name, ok, detail) => {
   if (!ok) failures++;
   process.stdout.write(withoutCodes(`${ok ? "PASS" : "FAIL"} ${name}${detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`) + "\n");
 };
+/** A check whose control or precondition failed: SKIP, never PASS; that one's FAIL already counts. */
+const skip = (name, reason) => process.stdout.write(withoutCodes(`SKIP ${name} — skipped: ${reason}`) + "\n");
+/** `check`, or `skip` with `reason` when the control (`controlOk`) failed. */
+const gated = (controlOk, reason, name, ok, detail) => (controlOk ? check(name, ok, detail) : skip(name, reason));
 const summary = () => {
   process.stdout.write(failures ? `in-app smoke FAILED (${failures})\n` : "in-app smoke passed\n");
   process.exitCode = failures ? 1 : 0;
@@ -185,16 +200,22 @@ function launch(ms, smokeDir = dir) {
 /**
  * The app's report in `smokeDir`, its checks printed as `[label]` lines; null when it wrote none.
  * A report the app cut short (a quit before its last step, `completed` not true) fails, whatever
- * its checks say.
+ * its checks say. A check the app skipped (its control failed in the app, `skipped`) is a SKIP
+ * line, as is one `skipReason` returns a reason for (its control ran outside the app); the report
+ * isn't ok with a skip in it.
  */
-function readReport(smokeDir, label) {
+function readReport(smokeDir, label, skipReason = () => null) {
   const reportFile = path.join(smokeDir, "smoke-report.json");
   if (!existsSync(reportFile)) {
     check(`${label}: smoke-report.json written`, false);
     return null;
   }
   const report = JSON.parse(readFileSync(reportFile, "utf8"));
-  for (const c of report.checks ?? []) check(`[${label}] ${c.name}`, c.ok === true, c.detail);
+  for (const c of report.checks ?? []) {
+    const reason = typeof c.skipped === "string" ? c.skipped : skipReason(c);
+    if (reason !== null) skip(`[${label}] ${c.name}`, reason);
+    else check(`[${label}] ${c.name}`, c.ok === true, c.detail);
+  }
   check(`${label}: report has no failure`, report.failure === null, report.failure ?? undefined);
   check(`${label}: report ran to its last step (completed)`, report.completed === true, { checks: (report.checks ?? []).length });
   check(`${label}: report is ok`, report.ok === true);
@@ -272,12 +293,22 @@ check(
   secondExit.notLaunched === undefined && !secondExit.timedOut && secondExit.signal === null && secondExit.code === 0,
   secondExit,
 );
-check("only the first launch reached main() (one launch line in the log)", launchLines() === 1, { launchLines: launchLines() });
-const report = readReport(dir, "app");
+// Says something only when the second launch ran: one that never started wrote no line either.
+if (secondExit.notLaunched === undefined && secondExit.error === undefined) {
+  check("only the first launch reached main() (one launch line in the log)", launchLines() === 1, { launchLines: launchLines() });
+} else {
+  skip("only the first launch reached main() (one launch line in the log)", "the second launch never ran");
+}
+// The app's "no spellcheck download" check (with --lang) says something only when the control,
+// run in an earlier step (spellcheck-control.mjs), showed a download: that control is a check here.
+const langCheck = `with --lang=${lang} `;
+const spellcheckGate =
+  lang === "" ? null : lib.spellcheckControlProblem(existsSync(spellcheckControl) ? readFileSync(spellcheckControl, "utf8") : null, lang);
+if (lang !== "") check(`the spellcheck control (${spellcheckControl}) showed a dictionary download with --lang=${lang}`, spellcheckGate === null, spellcheckGate ?? undefined);
+const report = readReport(dir, "app", (c) => (spellcheckGate !== null && typeof c.name === "string" && c.name.startsWith(langCheck) ? spellcheckGate : null));
 if (report !== null) {
   process.stdout.write(`electron ${report.versions?.electron}, chrome ${report.versions?.chrome}, node ${report.versions?.node}, ${report.platform}-${report.arch}\n`);
   if (lang !== "") {
-    const langCheck = `with --lang=${lang} `;
     check(`the report has the ${langCheck.trim()} spellcheck check`, (report.checks ?? []).some((c) => typeof c.name === "string" && c.name.startsWith(langCheck)), {
       checks: (report.checks ?? []).length,
     });
@@ -317,15 +348,15 @@ if (refusalDir !== null) {
   // writes its report before this kill could come.
   const refusal = await launch(180_000, refusalDir);
   check("with a file that isn't a database as the database, the app quit by itself with 0 (exit 21's dialog answered 종료)", !refusal.timedOut && refusal.signal === null && refusal.code === 0, refusal);
-  readReport(refusalDir, "exit 21");
+  const report21 = readReport(refusalDir, "exit 21");
   const beside = readdirSync(paths.data).filter((name) => name !== path.basename(paths.database) && name !== path.basename(paths.sqliteTemp));
-  // Says something only about a launch that ran, met the file and quit by itself: one that never
-  // started left the file untouched too.
-  check(
-    "the planted file is left byte for byte, with no backup or journal beside it",
-    refusal.code === 0 && readFileSync(paths.database).equals(planted) && beside.length === 0,
-    { refusal, besideIt: beside },
-  );
+  // Says something only about a launch that ran, met the file (the app saw exit 21) and quit by
+  // itself: one that never met it left the file untouched too.
+  const met = refusal.code === 0 && (report21?.provoked ?? []).some((p) => p?.exit?.code === 21);
+  gated(met, "the app never saw exit 21", "the planted file is left byte for byte, with no backup or journal beside it", readFileSync(paths.database).equals(planted) && beside.length === 0, {
+    refusal,
+    besideIt: beside,
+  });
 }
 
 summary();
