@@ -683,10 +683,10 @@ describe("deleteUserAccount: the deleted member's rows leave the database file (
 
 // Measurement only, not a check (gotchas/testing/runs-and-timing.md: no wall-clock bounds in
 // blocking tests): registered only with BJCP_MEASURE_DELETION=1, on an idle machine. The byte
-// bound of one member's imported archive (decisions.md "Per-user archive row bound", PR #49
-// round 2's shape: every row bound full, every comment and note about 1 KB), deleted with and
-// without secure_delete, and VACUUMed. Logs the time and the peak size of the rollback journal
-// for each (#93).
+// bound of one member's imported archive (decisions-archive.md "Per-user archive row bound",
+// PR #49 round 2's shape: every row bound full, every comment and note about 1 KB), deleted
+// with and without secure_delete, and VACUUMed. Logs the time and the peak size of the
+// rollback journal for each (#93).
 if (process.env.BJCP_MEASURE_DELETION) {
   describe("measurement: deleteUserAccount at the byte bound (#93)", () => {
     it("logs the time and the peak -journal size", async () => {
