@@ -64,7 +64,7 @@ Not a gate step: every Node with `module.registerHooks` other than the pin must 
 
 ## Security model
 
-Accounts are username/password with server-side sessions (see `knowledge/invariants/auth.md`).
+Accounts are username/password with server-side sessions (see `knowledge/invariants/auth/sessions-and-login.md`).
 
 Authorization is enforced server-side, in server actions and route handlers, never only in the UI. Every check starts from `getCurrentUser()`. The acting user comes only from the session; resource ids from the URL or form are re-resolved on the server to their room before the access check.
 
@@ -72,7 +72,7 @@ Rooms (#11–#14): who may read or change what, in which room and entry status, 
 
 All user-generated text is rendered escaped (no raw HTML).
 
-- Named sensitive flows: account deletion (including room cleanup; rule in `knowledge/invariants/rooms.md`), login return-to redirect (rule in `knowledge/invariants/auth.md`), invite join, scoresheet visibility (blind phase), sheet submit/revise, and head-judge-only transitions (start, finalize, close, terminate). The double-execution and room-status guards are defined in `knowledge/invariants/rooms.md`.
+- Named sensitive flows: account deletion (including room cleanup; rule in `knowledge/invariants/rooms.md`), login return-to redirect (rule in `knowledge/invariants/auth/sessions-and-login.md`), invite join, scoresheet visibility (blind phase), sheet submit/revise, and head-judge-only transitions (start, finalize, close, terminate). The double-execution and room-status guards are defined in `knowledge/invariants/rooms.md`.
 - CLOSED-room writes and the `Room.version` rule: see `knowledge/invariants/rooms.md` (Authorization, Visibility, and "Which writes bump `Room.version`" under Sheet integrity and input bounds).
 
 ## Risk classes

@@ -2,7 +2,7 @@
 
 Triggers: `src/lib/standalone/entry.ts`, `src/lib/standalone/stop.ts`, `src/test/standalone-entry.ts`, `confineModuleResolution`, `esmConfinementHook`, `syncConfinementHook`, `resolvedOutside`, `Module.prototype.load`, `Module._extensions`, `Module._findPath`, `symlinksIn`, `checkBundle`, a symlink in the standalone bundle, an IPv6 `HOSTNAME`, `formatHostname`, a Next request URL, `scripts/caller-check.mjs`, `scripts/caller-check-reporter.mjs`, a `fails` test, an `it.runIf` or `it.skipIf` in `src/lib/standalone`, `.tool-versions`, `spawnNode`, `childEnv`, `spawnSync(process.execPath` in a test, `FAKE_DB_URL`, stopping the entry, `stopOnDisconnect`, `unwatch`, `stopRequested`, an IPC channel, `fork`, `disconnect`, SIGTERM, `TLS_SHUTDOWN_DEADLINE_MS`, `closingBoth`, `beforeExit`, SIGHUP, SIGQUIT.
 
-Moved from `rooms.md` (the `rooms` risk class covers `src/lib/standalone/**`). The entry's refusals and remedies are in `auth.md`; the write-boundary rule for a stop or crash is in `db.md`.
+Moved from `rooms.md` (the `rooms` risk class covers `src/lib/standalone/**`). The entry's refusals and remedies are in `auth/standalone-refusals.md`; the write-boundary rule for a stop or crash is in `db.md`.
 
 ## Module confinement and the bundle
 

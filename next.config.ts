@@ -43,7 +43,8 @@ const nextConfig: NextConfig = {
   experimental: {
     // The history import (#36) uploads a file of up to 3 MB through a server
     // action; the action checks that bound itself (HISTORY_FILE_MAX_BYTES).
-    // The default limit is 1 MB. Never widen allowedOrigins here (auth.md "CSRF").
+    // The default limit is 1 MB. Never widen allowedOrigins here
+    // (auth/sessions-and-login.md "CSRF").
     serverActions: { bodySizeLimit: "4mb" },
   },
   async headers() {
