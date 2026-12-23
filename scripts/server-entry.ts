@@ -244,13 +244,13 @@
 //   together with its caller (libuv's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, by
 //   reading libuv), racing that close: it may get no drain or only part of
 //   one, and a migration or a VACUUM under way is cut off (committed data
-//   survives, as after a SIGKILL); that it leaves no orphan was run (win-x64,
-//   public run 50038654258). Windows shutting down, restarting or logging
-//   off (Electron emits no quit events then, by reading its docs) and the
-//   NSIS installer or uninstaller run while the app is open (Stop-Process on
-//   the install folder, by reading app-builder-lib) end it with no graceful
-//   stop either, with the same losses (README "How to ask"). Still, on
-//   Windows `child.disconnect()` is
+//   survives, as after a SIGKILL); that it leaves no orphan was run
+//   (win-x64, public run 50038654258). Windows shutting down, restarting
+//   or logging off (Electron emits no quit events then, by reading its
+//   docs) and the NSIS installer or uninstaller run while the app is open
+//   (Stop-Process on the install folder, by reading app-builder-lib) end
+//   it with no graceful stop either, with the same losses (README "How to
+//   ask"). Still, on Windows `child.disconnect()` is
 //   the only graceful stop another program can ask for: Node's `kill()`
 //   there ends the process at once, for SIGTERM as for SIGKILL. With a
 //   channel, a SIGTERM or SIGINT is the same stop from the moment the

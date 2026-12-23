@@ -82,6 +82,13 @@ its `Network/` (Windows); the app removes those `Cookies` and
 On Windows, the server gets no graceful stop when the app is killed,
 when Windows shuts down, restarts or logs off, or when the installer or
 uninstaller runs while the app is open. A request in flight, a migration or
-VACUUM under way and unsaved input in the window are cut off; committed data
+VACUUM under way, a backup being written (left empty or partial at its
+target) and unsaved input in the window are cut off; committed data
 survives, as after a SIGKILL. The main README's "How to ask" says how each
 case is known.
+
+So quit the app before running the installer or uninstaller. If the app is
+open, the NSIS installer asks in an OK/Cancel box, then ends it with
+`Stop-Process` and forces it about a second later if it is still running;
+without PowerShell it uses `taskkill /IM`, then `/F` (app-builder-lib
+26.18.0, `templates/nsis/include/allowOnlyOneInstallerInstance.nsh`).

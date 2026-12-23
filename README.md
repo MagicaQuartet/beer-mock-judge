@@ -123,14 +123,16 @@ HTTP"). 운영 빌드를 `BJCP_LAN_HTTP=1`로 띄우면 일반 HTTP로도 로그
 **서비스를 실행한 사람이 그 서비스의 운영자입니다.** `/privacy` 8항은 지금 이용하는 서비스를 실행한
 사람(모임에서는 서버로 쓰는 노트북에서 실행한 사람)을 운영자이자 개인정보 보호책임자, 문의처로
 안내합니다. 4항은 서비스가 개인정보를 제3자에게 제공하거나 처리를 위탁하지 않는다고 안내하므로, 실행한
-사람은 데이터베이스 파일(`prisma/dev.db`)과 그 백업을 다른 사람에게 넘기지 않아야 합니다. 같은 4항과
-3항, 8항은 실행한 사람이 데스크톱 앱의 백업 파일을 iCloud Drive, OneDrive, Dropbox, Google Drive 같은
-클라우드와 동기화되는 폴더에 저장하면 그 파일이 그 클라우드 서비스에 보관된다는 것도 안내합니다. 앱은 그런
-폴더로 보이는 곳에 저장하기 전에 다시 묻고 다른 폴더를 권하지만 막지는 않으니, 백업은 동기화되지 않는
-폴더에 두세요. 이미 올라갔다면 동기화되는 폴더 밖으로 옮기고 그 서비스의 휴지통과 이전 버전에서도 지워야
-합니다. 회원은 자기 심사
-기록을 `/history`에서 파일로 내보내고, 계정을 `/account`에서 직접 삭제할 수 있습니다. 그 밖의 열람,
-정정, 처리정지 요구는 실행한 사람에게 하게 되며, 앱에는 이를 처리할 관리 화면이 없습니다.
+사람은 데이터베이스 파일(`prisma/dev.db`)과 그 백업을 다른 사람에게 넘기지 않아야 합니다. 데스크톱 앱은
+iCloud Drive, OneDrive, Dropbox, Google Drive 같은 클라우드와 동기화되는 폴더로 보이는 곳에는 백업 파일을
+저장하지 않으며, 3항과 4항도 그렇게 안내합니다. 폴더 경로로 알아볼 수 없는 동기화(macOS의 데스크톱과 문서
+폴더를 iCloud에 동기화하는 경우 등)는 앱이 막지 못하니, 백업은 동기화되지 않는 폴더(예: 다운로드 폴더)나
+외장 드라이브에 두세요. 이미 올라갔다면 동기화되는 폴더 밖으로 옮기고 그 서비스의 휴지통과 이전 버전에서도
+지워야 합니다(3항). 실행한 사람이 다른 도구(클라우드 백업, 동기화 등)로 데이터베이스나 백업 파일을 클라우드
+서비스에 복사하면, 그것은 실행한 사람이 하는 처리 위탁이나 국외 이전이며 그 책임도 실행한 사람에게
+있습니다(4항). 회원은 자기 심사 기록을 `/history`에서 파일로 내보내고, 계정을 `/account`에서 직접 삭제할
+수 있습니다. 그 밖의 열람, 정정, 처리정지 요구는 실행한 사람에게 하게 되며, 앱에는 이를 처리할 관리
+화면이 없습니다.
 
 ## Database setup
 
@@ -486,20 +488,23 @@ client closes it, or the caller's SIGKILL ends it.
   way is cut off (committed data survives, as after a SIGKILL). That no
   orphan is left was run: the entry tests "never outlives its killed
   parent" and "runs the same cleanup in a child that outlives its killed
-  parent" passed under the caller check on win-x64 (public run 50038654258,
-  at ee409d8). Two more Windows cases end the app with no graceful stop,
-  each known by reading only: Windows shutting down, restarting or logging
-  off, for which Electron emits no `before-quit`, `will-quit` or `quit`
-  (Electron's `app` docs), so the shell never disconnects and the entry
-  goes with it; and the NSIS installer or uninstaller run while the app is
-  open, which ends every process under the install folder
-  (`Stop-Process`, app-builder-lib's `allowOnlyOneInstallerInstance.nsh`).
-  In all three, a request in flight, a migration or VACUUM under way and
-  what is typed in the window but not saved are cut off; committed data
-  survives, as after a SIGKILL. Still, on
-  Windows `child.disconnect()` is the only graceful stop another program can
-  ask for, since Node's `kill()` there ends the process at once, for SIGTERM
-  as for SIGKILL. With a channel, a SIGTERM or SIGINT (Ctrl+C in a terminal)
+  parent" passed under the caller check on win-x64 (the
+  `scripts/server-entry.ts` header cites the run). Two more Windows cases
+  end the app with no graceful stop, each known by reading only: Windows
+  shutting down, restarting or logging off, for which Electron emits no
+  `before-quit`, `will-quit` or `quit` (Electron's `app` docs), so the shell
+  never disconnects and the entry goes with it; and the NSIS installer or
+  uninstaller run while the app is open, which asks in an OK/Cancel box and
+  then ends the app's processes with `Stop-Process`, forced about a second
+  later if one is left (without PowerShell, `taskkill /IM`, then `/F`;
+  app-builder-lib 26.18.0's `allowOnlyOneInstallerInstance.nsh`), so quit
+  the app before running either. In all three, a request in flight, a
+  migration or VACUUM under way, a backup being written (left empty or
+  partial at its target) and what is typed in the window but not saved are
+  cut off; committed data survives, as after a SIGKILL. Still, on Windows
+  `child.disconnect()` is the only graceful stop another program can ask
+  for, since Node's `kill()` there ends the process at once, for SIGTERM as
+  for SIGKILL. With a channel, a SIGTERM or SIGINT (Ctrl+C in a terminal)
   is the same stop from the moment the entry's code runs, which can be up to
   about 75 ms after `fork` (macOS; not measured on Windows or Linux); one
   before that ends the process by the signal, before anything is touched.
@@ -755,9 +760,11 @@ A whole-server backup is a copy of the SQLite database file (`prisma/dev.db`
 with the example `DATABASE_URL`, or whatever file `DATABASE_URL` names). Stop
 the server first, or use `sqlite3 <file> ".backup <copy>"` so the copy is
 consistent. The desktop app has its own: 백업 만들기 in its menu writes a
-`VACUUM INTO` copy to a folder the operator picks, and asks again first when
-the folder looks synced to a cloud service (desktop/src/backup.ts). `npm run
-host` and the standalone bundle have none.
+`VACUUM INTO` copy to a folder the operator picks, and refuses a folder that
+looks synced to a cloud service (desktop/src/backup.ts). A copy made with
+another tool into a synced folder or a cloud backup is the operator's own
+entrustment (위탁) or transfer abroad (국외 이전) under /privacy §4. `npm run
+host` and the standalone bundle have no backup feature.
 
 A file copy and `.backup` also copy the file's free space, which can hold the
 bytes of rows deleted or changed since the last `VACUUM`. An account deletion
