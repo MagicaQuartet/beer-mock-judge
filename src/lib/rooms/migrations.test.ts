@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 // redefine a table later (RedefineTables: CREATE TABLE "new_X", copy, drop,
 // rename), so the LAST definition of the owning TABLE is what counts: a later
 // redefinition that drops or changes the constraint must fail this test
-// (gotchas/testing.md).
+// (gotchas/testing/vitest-and-db.md).
 const migrationsDir = path.resolve(__dirname, "../../../prisma/migrations");
 const allSql = readdirSync(migrationsDir, { withFileTypes: true })
   .filter((d) => d.isDirectory())

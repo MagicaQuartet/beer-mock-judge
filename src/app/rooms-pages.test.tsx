@@ -1099,7 +1099,8 @@ describe("/history export and import", () => {
   });
 
   // These two seed 201 rooms or ~3 MB of comments and slow down several-fold
-  // under parallel load, so each has an explicit timeout (gotchas/testing.md, #71).
+  // under parallel load, so each has an explicit timeout
+  // (gotchas/testing/runs-and-timing.md, #71).
   it("/history/export links to the next page when the history doesn't fit, and that page's files carry its cursor", async () => {
     for (let i = 0; i < 201; i++) await myClosedRoom(judge, `방 ${i}`, i);
     currentUser.mockResolvedValue(judge);

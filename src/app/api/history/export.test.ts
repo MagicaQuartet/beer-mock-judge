@@ -159,7 +159,8 @@ describe.each([
     expect(snap.status).toBe(413);
     expect(await snap.text()).toContain(`href="/history/export?before=${encodeURIComponent(`L.${created}.${room.id}`)}&asOf=${asOf}"`);
     expect(html).toContain('href="/history/export"');
-    // Its fixtures write 20 entries of long sheets: slow when suites run in parallel (gotchas/testing.md).
+    // Its fixtures write 20 entries of long sheets: slow when suites run in parallel
+    // (gotchas/testing/runs-and-timing.md).
   }, 30_000);
 
   it("422s an imported session the file schema refuses (PR #49), with a page that links past it and back", async () => {

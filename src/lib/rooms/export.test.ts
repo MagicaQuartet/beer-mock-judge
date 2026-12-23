@@ -383,7 +383,7 @@ async function allPages(userId: string, limits?: Partial<ExportLimits>) {
 describe("buildHistoryExport: pages and caps", () => {
   // The tests that seed hundreds of rooms or thousands of sheets slow down
   // several-fold under parallel load, so each has an explicit timeout
-  // (gotchas/testing.md, #71).
+  // (gotchas/testing/runs-and-timing.md, #71).
   it(`one page at ${MAX_SESSIONS} sessions; at ${MAX_SESSIONS + 1} the oldest goes to the next page`, async () => {
     await closedRooms(judge.id, MAX_SESSIONS);
     const first = await exportFor(judge.id);
