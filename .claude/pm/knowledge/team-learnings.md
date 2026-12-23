@@ -41,7 +41,7 @@ triage and promotes entries when they firm up.
 ## Parallel PRs and merges
 
 - **Concurrent PRs editing the same `.claude/pm` files conflict and duplicate entries.** Check the other open PRs' pushed heads, record the merge order, land each rule in one PR, and resolve each rebase step straight to the final text. Before choosing the order, `git merge-tree --write-tree --name-only <headA> <headB>` lists every conflicted file without a checkout (git 2.38+); read the clean hunks too, since they can hide meaning conflicts. — PR #7, PR #16, PR #17, PR #76
-- **Verify a knowledge-file merge item by item**: split Triggers lines on ", " and index cells on "; " and ", ", and check the union of both sides; when both sides add to one findings bullet's "Seen" list, keep the union and recount. — PR #116, PR #120
+- **Verify a knowledge-file merge item by item**: split Triggers lines on ", " and index cells on "; " and ", ", and check the union of both sides; when both sides add to one findings bullet's repeat record ("Seen N×: …", "Repeats (N): …" or "Repeat (PR …)" lines), keep the union and recount. — PR #116, PR #120
 - **Check a base merge-in file by file**: a conflicted file holds the union of its four versions' lines; an auto-merged file passes patch-id equality (`git diff <base> <p1> -- <f> | git patch-id` equals `git diff <p2> <merge> -- <f> | git patch-id`). — PR #124
 
 ## CI and the gate

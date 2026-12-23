@@ -38,13 +38,13 @@ Each class ends with how often it was seen and where; the review threads hold th
   - Addresses: name a check's real scope ("loopback") and its exceptions together.
   - Remedies: grep each exit code's remedies in every verb form after stripping negations, `지[우운울웠워웁]|제거|삭제|설치|업데이트|업그레이드`; the narrower `지[우운워웁]` class misses 지울, 지웠, 제거 and 업그레이드 (`privacy-copy.md`, #121).
 
-  — Seen 9×: PR #45, #49, #70, #73 (twice), #78, #92, #119
+  — Seen 8×: PR #45, #49, #70, #73 (twice), #78, #92, #119
 - **A merge in an address round changed content without either parent saying so.** Review a merge's own changes with `git show --cc <merge>`, and keep a merge to conflict resolution, with anything new in its own commit. — Seen 1×: PR #78
 - **An acceptance criterion citing "the guarantee from PR #N" was checked on only one path it names.** Check it on every path, at run time as well as build time. — Seen 1×: PR #78
 - **A measured number restated outside its decision drifts.** A measured number lives in the decision that records how it was measured. Invariants, findings and code comments point to it. — Seen 1×: PR #49
 - **A summary of where a change landed ("X and Y now say …") wasn't checked.** Before writing one in a PR body, a commit or a history line, grep each file or section it names. — Seen 3×: PR #70, #86, #125
 - **A bare test-file name that two files share.** Name a test file by its full path whenever another file has the same basename (`find src -name '<basename>'`). When you add one, fix the existing bare pointers. — Seen 1×: PR #49
-- **Text spliced inside a bullet made its provenance read wrong**, so "Open items are tracked in #18" seemed to cover the new passages. Extend a bullet after its rule and add the PR to its "Seen" list; never insert before its closing pointer. — Seen 1×: PR #66
+- **Text spliced inside a bullet made its provenance read wrong**, so "Open items are tracked in #18" seemed to cover the new passages. Extend a bullet after its rule and record the repeat in the file's own format (the "Seen N×: …" list here, "Repeats (N): …" in `testing/`, an indented "Repeat (PR #N, date)" line elsewhere), updating any count; never insert before its closing pointer. — Seen 1×: PR #66
 - **A change that moves production onto a path the gate doesn't run named only some of its tests.** Name every test that covers it with an exact command and the result to require (`../knowledge/gotchas/testing/runs-and-timing.md`), and open a tracking issue to bring it into the gate. — Seen 1×: PR #70 (#71)
 - **An edit spliced into a hand-wrapped comment block without rewrapping it.** Rewrap the whole paragraph to the block's width and check each block touched (`awk 'length > 79'`). Put a command readers will copy on its own line, even past the width. — Seen 2×: PR #70, #86
 - **A precondition worded "no folder above X" leaves X out.** Write "X and every folder above it", and say where the rule applies. — Seen 1×: PR #86
