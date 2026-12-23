@@ -46,7 +46,7 @@ Run from the repo root on Node 22.24.0, pinned via `.tool-versions` (asdf refuse
 4. `npm run build` — blocking
 5. The desktop gate, after `npm --prefix desktop ci --ignore-scripts` (which never downloads Electron): `npm --prefix desktop run lint`, `npm --prefix desktop run typecheck`, `npm --prefix desktop test` — blocking. The root steps skip `desktop/`.
 
-Not a gate step: every Node with `module.registerHooks` other than the pin must pass `<that node> scripts/caller-check.mjs` (exit 0 and its "caller check passed" line) before the entry runs on it. On a Node without `module.registerHooks` it always fails by design, and the README's flag rule applies instead (#77).
+Not a gate step: every Node with `module.registerHooks` other than the pin must pass `<that node> scripts/caller-check.mjs` (exit 0 and its "caller check passed" line) before the entry runs on it. On a Node without `module.registerHooks` it always fails by design, and the README's flag rule applies instead (#77). It passes with none skipped under Electron 45.8.0's Node on all four runners; no CI job runs it under a plain Node on Windows or Linux (#98).
 
 ## Architecture map
 
