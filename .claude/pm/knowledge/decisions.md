@@ -1,7 +1,9 @@
 # Decisions (ADR log)
 
 Active decisions, dated, newest last. Each entry is condensed to its rule, its
-reason and the options it rejected (#114). The full record of every entry, with
+reason, the options it rejected, its accepted risks and trade-offs, its open
+legal-check items and its duties ("#N must …") (#114); measurements and
+history go in the archive's "Full records". The full record of every entry, with
 its measurements, review history and annotations, is in `decisions-archive.md`
 under the same heading. **Supersede, then archive**: a reversed decision gets a
 new entry pointing at the one it supersedes, and the old entry's text moves to

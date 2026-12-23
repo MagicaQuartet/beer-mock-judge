@@ -19,6 +19,8 @@ triage and promotes entries when they firm up.
 ## Writing knowledge
 
 - **Reproduce tool and framework behaviour before recording it, never from memory; check that the cited code does what the entry says; and run a deliberate breakage before claiming what a test or smoke check catches.** Run any "otherwise X happens" claim from a fix prompt first. — PR #20, PR #34, PR #124
+- **Checks for a curation PR** (#114, PR #128), each at the PR's head: split decisions on their headings and compare each archive record exactly with the text it replaced; list the records with "Rejected:", "Accepted" or "Trade-off" whose condensed form has none; extract backticked tokens, `#N` and version strings per store before and after, Triggers lines and index Read-when cells included; prove a code diff comment-only with `ts.createPrinter({ removeComments: true })` on both sides, not the raw scanner. Measure budgets with `wc -w` (`gotchas/tooling/agent-shell.md`).
+- **Splitting a store**: the old path becomes an index (a Triggers line, then a `File | Covers | Read when` table), and each topic file carries its own Triggers line plus "Part of … (index: …)". — PR #128
 - **Read the pinned Node's own `lib/` with `strings <node> | grep <symbol>`**, since its built-in JS is embedded in the binary, to check a claim against that exact version. — PR #92
 
 ## Review technique
