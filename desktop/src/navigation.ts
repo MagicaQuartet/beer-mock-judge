@@ -83,8 +83,10 @@ export function isLoopbackHost(hostname: string): boolean {
  * `will-redirect` and the window-open handler. Electron emits the first two
  * only for navigations the page starts, not for `loadURL`, `reload()` or a
  * Back the app starts; of those, only a redirect reaches `will-redirect`. So
- * the app loads nothing but the local origin itself, never calls `reload()`,
- * and clears the history it would go back through (recovery.ts).
+ * the app loads nothing but the local origin itself and its own `data:`
+ * status page (`statusPage` in pages.ts: no script, `default-src 'none'`),
+ * never calls `reload()`, and clears the history it would go back through
+ * (recovery.ts).
  */
 export function navigationDecision(url: string, allowedOrigin: string | null): NavigationDecision {
   let parsed: URL;
