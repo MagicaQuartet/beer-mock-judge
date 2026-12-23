@@ -58,11 +58,30 @@ Kept in `~/Library/Application Support/BeerMockJudge` (macOS) or
   the app folder itself.
 - `logs/`: the server's output and the app's own events, with the home folder
   written as `~`. It can still hold member data, so the dialogs that ask for
-  it say to check it before sending it.
+  it say to check it before sending it. `main.log` moves on at 1 MiB
+  (`LOG_MAX_BYTES`) and the newest 3 files are kept (`LOG_FILES`); the
+  oldest is removed, not overwritten. So a line stays until later output
+  pushes it out of those files, a time set by how fast the log grows, not
+  by a date; account deletion and uninstalling leave it (/privacy §3).
 - `settings.json`.
+- `.backup-work-*`: 백업 만들기's work folder, holding a `VACUUM INTO` copy
+  of the whole database while a backup is written. It is removed when the
+  backup ends or fails, and one a crash left behind at the next launch or
+  backup; best effort (a removal that fails is tried again the next time),
+  and removed, not overwritten.
+
+The /privacy page names these folders and files and the log's limits;
+`src/privacy-copy.test.ts` fails when they change without it.
 
 On macOS the app excludes `tls/` and `session-data/` from Time Machine at
 every launch. Other backup tools can still copy them. A version before
 `session-data/` kept the cookie database in the app folder itself (macOS) or
 its `Network/` (Windows); the app removes those `Cookies` and
 `Cookies-journal` files at launch, so after updating you log in once more.
+
+On Windows, the server gets no graceful stop when the app is killed,
+when Windows shuts down, restarts or logs off, or when the installer or
+uninstaller runs while the app is open. A request in flight, a migration or
+VACUUM under way and unsaved input in the window are cut off; committed data
+survives, as after a SIGKILL. The main README's "How to ask" says how each
+case is known.
