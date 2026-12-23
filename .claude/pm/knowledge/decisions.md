@@ -123,7 +123,7 @@ One env flag, `BJCP_LAN_HTTP`, is read at runtime. A production build drops `Sec
 ## 2026-12-11 /privacy names the person who runs the instance as its operator and contact (#59, pending legal check)
 §8 says each running copy is operated separately. Members' data stays in that computer's database and goes to neither the developer nor third parties. The operator, privacy officer and contact is the person who runs the instance. No contact channel and no person is named (#65). Open for the pre-launch legal check:
 - whether a hobby host is a 개인정보처리자 owing the Art. 30/31 details;
-- whether the developer needs a role on the page;
+- whether the developer needs a role on the page; a developer-run public instance needs the operator's name and a private contact on /privacy (#65), and a request made on a public channel is followed by identity verification;
 - whether self-signed LAN TLS meets 안전성 확보조치 기준 Art. 7(1) (Art. 58(3) lifts only Art. 15, 30, 30-3 and 31; `domain/pipa.md`);
 - whether the contact change needs advance notice.
 
@@ -137,7 +137,7 @@ A pre-migration copy holds every member's rows, so its lifetime is bounded in co
 - A stamp more than a day ahead counts as expired.
 - Deletes are best effort and never refuse a start (`src/lib/migrations/backups.ts`, README "Backup").
 
-Rejected: pruning only after a successful migration, which never fires on an up-to-date database; and picking the newest copy without the `.partial` rename, so a truncated copy could push out the last good one.
+The 14-day period is open for the pre-launch legal check. Rejected: pruning only after a successful migration, which never fires on an up-to-date database; and picking the newest copy without the `.partial` rename, so a truncated copy could push out the last good one.
 
 ## 2026-12-11 Standalone entry contract and refusals (#60, PR #66 round 1)
 The entry's steps live in `runServerEntry(deps)` and their binding to a process in `runEntryProcess(proc, io)`. The script is a single call. Exit codes are per class (the README table, `EXIT_CODES`): 20 config, 21 database refused, 22 database busy, 23 port in use, 24 TLS folder or keys and links in a served folder, 25 a data file in the bundle, 1 crash. Readiness is a `BJCP_SERVER_READY {…}` line on stdout. The entry:
@@ -265,6 +265,7 @@ Open for the legal check: does this meet 안전성 확보조치 기준 제13조 
 - VACUUM's temporary copy, which goes in `SQLITE_TMPDIR` (desktop macOS), `%TEMP%` (Windows), or `TMPDIR` or `/var/tmp`;
 - snapshots, backups and an SSD's own earlier copies;
 - in host mode, which has no start VACUUM, the bytes of other deletes and edits stay until the next account deletion. Does host mode need a bounded VACUUM?
+- a deletion that hits a full disk or its timeout leaves the member's own rows unoverwritten until a VACUUM succeeds; on a full disk that VACUUM usually fails too (it needs about twice the kept data free), so in host mode, or after a stop before the deferred VACUUM, those rows stay with no time bound (#118).
 
 ## 2026-12-22 Desktop window: other loopback addresses denied, history cleared at every start, renderer crashes reloaded, the log's home folder redacted (#112)
 - A navigation to a loopback address other than the current server's origin is denied, in every spelling (`isLoopbackHost`), and never opened in the system browser. Two kinds of address still go to the browser: DNS names that resolve to loopback, and this computer's LAN addresses on other ports.
