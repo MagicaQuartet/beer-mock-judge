@@ -6,4 +6,13 @@ export { buildServerEnv, serverExecArgv, serverForkOptions } from "./server-env"
 export { createLineSplitter, parseReadyLine } from "./ready";
 export { KILL_AFTER_MS } from "./constants";
 export { SMOKE_DIR_REFUSED_EXIT } from "./smoke-dir";
-export { copyFolderProblems, daclProblems, scratchRemovalProblem, SMOKE_PLAN_FILE } from "./smoke-checks";
+export {
+  copyFolderProblems,
+  daclProblems,
+  fileSystemName,
+  scratchRemovalProblem,
+  SMOKE_PLAN_FILE,
+  spellcheckControlProblem,
+  wofCheckFolder,
+  wofFileProblems,
+} from "./smoke-checks";

@@ -210,16 +210,24 @@ export class FailureLedger {
  * Why a smoke driver must not remove `folder` (a recursive rmSync of a folder
  * named on its command line), or null when it may: it must be absolute, lie
  * inside one of `roots` (the runner's RUNNER_TEMP, the OS's temporary
- * folder) without being one, and neither be one of `homes` nor hold one. As
- * text, normalized, lower-cased and NFC (`insideByText`), so on Windows another
- * letter case still matches and `..` can't climb out.
+ * folder) without being one, or be exactly one of `exact`, and neither be one
+ * of `homes` nor hold one. As text, normalized, lower-cased and NFC
+ * (`insideByText`), so on Windows another letter case still matches and `..`
+ * can't climb out.
  */
-export function removalProblem(folder: string, roots: readonly string[], homes: readonly string[], p: path.PlatformPath = path): string | null {
+export function removalProblem(
+  folder: string,
+  roots: readonly string[],
+  homes: readonly string[],
+  p: path.PlatformPath = path,
+  exact: readonly string[] = [],
+): string | null {
   if (!p.isAbsolute(folder)) return `${folder} is not absolute`;
   const resolved = p.resolve(folder);
   const usable = roots.filter((root) => root !== "" && p.isAbsolute(root));
   const home = homes.find((h) => h !== "" && insideByText(h, resolved, p));
   if (home !== undefined) return `${resolved} is the home folder (${home}) or holds it`;
+  if (exact.some((e) => p.isAbsolute(e) && insideByText(resolved, e, p) && insideByText(e, resolved, p))) return null;
   const root = usable.find((r) => insideByText(r, resolved, p));
   if (root !== undefined) return `${resolved} is a temporary folder's root (${root}) or holds it`;
   if (!usable.some((r) => insideByText(resolved, r, p))) return `${resolved} is not inside ${usable.join(" or ") || "a temporary folder"}`;
@@ -236,17 +244,88 @@ function realOrNull(p: string): string | null {
 }
 
 /**
+ * The folder name of packaged-server.mjs's WOF copy of the bundle: ASCII, so
+ * nothing but the WOF compression differs from a plain install, directly
+ * under the account's real %LOCALAPPDATA%, on the volume an install lives on.
+ */
+export const WOF_CHECK_FOLDER = "bmj-wof-check";
+
+/**
+ * Where packaged-server.mjs puts its WOF copy: `WOF_CHECK_FOLDER` under the
+ * real path of %LOCALAPPDATA%, or null off a runner (RUNNER_TEMP unset), or
+ * when %LOCALAPPDATA% is unset, relative or can't be read.
+ */
+export function wofCheckFolder(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  real: (p: string) => string | null = realOrNull,
+  p: path.PlatformPath = path,
+): string | null {
+  const local = env.LOCALAPPDATA ?? "";
+  if ((env.RUNNER_TEMP ?? "") === "" || local === "" || !p.isAbsolute(local)) return null;
+  const resolved = real(local);
+  return resolved === null ? null : p.join(resolved, WOF_CHECK_FOLDER);
+}
+
+/**
  * `removalProblem` for this process: inside RUNNER_TEMP or `os.tmpdir()`,
  * never `os.homedir()`, each as given and as its real path (macOS's /var is
  * /private/var; Windows' TEMP may be a short name), and for `folder` as given
- * and, when it exists, as its real path.
+ * and, when it exists, as its real path. On a runner, the WOF copy's folder
+ * (`wofCheckFolder`) may be removed too, that one folder exactly.
  */
-export function scratchRemovalProblem(folder: string, env: Readonly<Record<string, string | undefined>> = process.env): string | null {
+export function scratchRemovalProblem(
+  folder: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  system: { tmpdir: string; homedir: string } = { tmpdir: os.tmpdir(), homedir: os.homedir() },
+): string | null {
   const both = (p: string) => [p, realOrNull(p)].filter((x): x is string => x !== null);
-  const roots = [env.RUNNER_TEMP ?? "", os.tmpdir()].filter((r) => r !== "").flatMap(both);
-  const homes = both(os.homedir());
+  const roots = [env.RUNNER_TEMP ?? "", system.tmpdir].filter((r) => r !== "").flatMap(both);
+  const homes = both(system.homedir);
+  const wof = wofCheckFolder(env);
+  const exact = wof === null ? [] : [wof];
   const real = path.isAbsolute(folder) ? realOrNull(folder) : null;
-  return removalProblem(folder, roots, homes) ?? (real === null ? null : removalProblem(real, roots, homes));
+  return removalProblem(folder, roots, homes, path, exact) ?? (real === null ? null : removalProblem(real, roots, homes, path, exact));
+}
+
+/** IO_REPARSE_TAG_WOF, as `fsutil reparsepoint query` prints it. */
+export const WOF_REPARSE_TAG = "0x80000017";
+
+/**
+ * The WOF control's verdict over `fsutil reparsepoint query` of each file
+ * `compact /exe` was given: what shows no WOF file, or empty when every file
+ * is one (exit 0 and the WOF tag in its output) and there is at least one.
+ */
+export function wofFileProblems(queries: ReadonlyArray<{ file: string; status: number | null; stdout: string }>): string[] {
+  if (queries.length === 0) return ["no file to compress"];
+  return queries
+    .filter((q) => q.status !== 0 || !q.stdout.toLowerCase().includes(WOF_REPARSE_TAG))
+    .map((q) => `${q.file}: fsutil exited ${q.status} without the WOF tag ${WOF_REPARSE_TAG}`);
+}
+
+/** The volume's file system from `fsutil fsinfo volumeinfo <drive>` (its "File System Name" line), or null without one. */
+export function fileSystemName(volumeInfo: string): string | null {
+  return /^\s*File System Name\s*:\s*(\S+)\s*$/im.exec(volumeInfo)?.[1] ?? null;
+}
+
+/**
+ * Why spellcheck-control.mjs's result (its JSON, or null without one) shows
+ * nothing to compare the in-app check with, or null when the npm Electron,
+ * under `lang`'s locale and without `setSpellCheckerLanguages([])`, began a
+ * dictionary download.
+ */
+export function spellcheckControlProblem(text: string | null, lang: string): string | null {
+  if (text === null) return "the spellcheck control wrote no result";
+  let result: { locale?: unknown; events?: unknown } | null;
+  try {
+    result = JSON.parse(text) as { locale?: unknown; events?: unknown } | null;
+  } catch {
+    return "the spellcheck control's result isn't JSON";
+  }
+  const locale = result?.locale;
+  if (typeof locale !== "string" || !locale.startsWith(lang)) return `the spellcheck control's locale is ${String(locale)}, not ${lang}`;
+  const events = Array.isArray(result?.events) ? (result.events as unknown[]) : [];
+  const began = events.some((e) => (e as { event?: unknown } | null)?.event === "spellcheck-dictionary-download-begin");
+  return began ? null : "the spellcheck control saw no dictionary download begin";
 }
 
 /**

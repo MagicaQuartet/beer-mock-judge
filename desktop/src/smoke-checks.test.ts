@@ -1,6 +1,7 @@
 // What the CI smoke and its drivers judge (#123): the driver's plan, a dialog's server message, a
-// DACL, the smoke's failure ledger, the folders a driver may remove and the copies it makes.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// DACL, the smoke's failure ledger, the folders a driver may remove and the copies it makes, and
+// the WOF and spellcheck controls' verdicts.
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -11,9 +12,15 @@ import {
   dialogServerMessage,
   type ExpectedFailure,
   FailureLedger,
+  fileSystemName,
   parseSmokePlan,
   removalProblem,
+  scratchRemovalProblem,
   SMOKE_PLAN_FILE,
+  spellcheckControlProblem,
+  WOF_CHECK_FOLDER,
+  wofCheckFolder,
+  wofFileProblems,
 } from "./smoke-checks";
 
 describe("parseSmokePlan", () => {
@@ -267,6 +274,130 @@ describe("removalProblem (what a smoke driver may rmSync)", () => {
     expect(removalProblem("spellcheck control", roots, homes, W)).toMatch(/not absolute/);
     expect(removalProblem("/Users/runner", ["/Users/runner/work/_temp"], ["/Users/runner"], path.posix)).toMatch(/home folder/);
     expect(removalProblem("/tmp/x", [], [], path.posix)).toMatch(/is not inside a temporary folder/);
+  });
+
+  it("passes an `exact` folder only as itself: not its parent, a sibling, a child or a way out of it", () => {
+    const wof = "C:\\Users\\runneradmin\\AppData\\Local\\bmj-wof-check";
+    expect(removalProblem(wof, roots, homes, W, [wof])).toBeNull();
+    expect(removalProblem("c:/users/RUNNERADMIN/appdata/local/BMJ-WOF-CHECK/", roots, homes, W, [wof])).toBeNull();
+    expect(removalProblem(wof, roots, homes, W)).toMatch(/is not inside/);
+    // %LOCALAPPDATA% holds the temporary folder (%LOCALAPPDATA%\Temp).
+    expect(removalProblem("C:\\Users\\runneradmin\\AppData\\Local", roots, homes, W, [wof])).toMatch(/temporary folder's root/);
+    expect(removalProblem(`${wof}2`, roots, homes, W, [wof])).toMatch(/is not inside/);
+    expect(removalProblem(`${wof}\\server`, roots, homes, W, [wof])).toMatch(/is not inside/);
+    expect(removalProblem(`${wof}\\..\\Programs`, roots, homes, W, [wof])).toMatch(/is not inside/);
+    // A home folder is refused even when named as exact.
+    expect(removalProblem("C:\\Users\\runneradmin", roots, homes, W, ["C:\\Users\\runneradmin"])).toMatch(/home folder/);
+  });
+});
+
+describe("wofCheckFolder (where packaged-server.mjs puts its WOF copy)", () => {
+  const W = path.win32;
+  const local = "C:\\Users\\runneradmin\\AppData\\Local";
+  const real = (p: string) => (p.toLowerCase() === local.toLowerCase() ? "C:\\Users\\runneradmin\\AppData\\Local" : null);
+
+  it("is the fixed ASCII folder under the real %LOCALAPPDATA%, only on a runner", () => {
+    expect(wofCheckFolder({ RUNNER_TEMP: "D:\\a\\_temp", LOCALAPPDATA: "c:\\users\\runneradmin\\appdata\\local" }, real, W)).toBe(
+      `C:\\Users\\runneradmin\\AppData\\Local\\${WOF_CHECK_FOLDER}`,
+    );
+    expect(WOF_CHECK_FOLDER).toMatch(/^[\x20-\x7e]+$/);
+  });
+
+  it("is null without RUNNER_TEMP, without an absolute %LOCALAPPDATA%, or when its real path can't be read", () => {
+    expect(wofCheckFolder({ LOCALAPPDATA: local }, real, W)).toBeNull();
+    expect(wofCheckFolder({ RUNNER_TEMP: "", LOCALAPPDATA: local }, real, W)).toBeNull();
+    expect(wofCheckFolder({ RUNNER_TEMP: "D:\\a\\_temp" }, real, W)).toBeNull();
+    expect(wofCheckFolder({ RUNNER_TEMP: "D:\\a\\_temp", LOCALAPPDATA: "AppData\\Local" }, real, W)).toBeNull();
+    expect(wofCheckFolder({ RUNNER_TEMP: "D:\\a\\_temp", LOCALAPPDATA: "E:\\Local" }, real, W)).toBeNull();
+  });
+});
+
+describe("scratchRemovalProblem (on this file system)", () => {
+  const made: string[] = [];
+  afterEach(() => {
+    for (const folder of made.splice(0)) rmSync(folder, { recursive: true, force: true });
+  });
+  /** A runner's folders in a fresh scratch folder: LOCALAPPDATA, RUNNER_TEMP, the temporary folder and the home folder. */
+  const runner = () => {
+    const base = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "smoke-removal-")));
+    made.push(base);
+    const local = path.join(base, "Local");
+    mkdirSync(local);
+    const system = { tmpdir: path.join(base, "Temp"), homedir: path.join(base, "home") };
+    return { base, local, system, env: { RUNNER_TEMP: path.join(base, "_temp"), LOCALAPPDATA: local } };
+  };
+
+  it("lets a runner remove the WOF copy's folder under %LOCALAPPDATA%, and nothing else there", () => {
+    const { local, system, env } = runner();
+    const wof = path.join(local, WOF_CHECK_FOLDER);
+    expect(scratchRemovalProblem(wof, env, system)).toBeNull();
+    mkdirSync(wof);
+    expect(scratchRemovalProblem(wof, env, system)).toBeNull();
+    expect(scratchRemovalProblem(local, env, system)).toMatch(/is not inside/);
+    expect(scratchRemovalProblem(path.join(local, "Programs"), env, system)).toMatch(/is not inside/);
+    expect(scratchRemovalProblem(path.join(wof, "server"), env, system)).toMatch(/is not inside/);
+  });
+
+  it("refuses the WOF copy's folder off a runner (no RUNNER_TEMP)", () => {
+    const { local, system, env } = runner();
+    expect(scratchRemovalProblem(path.join(local, WOF_CHECK_FOLDER), { LOCALAPPDATA: env.LOCALAPPDATA }, system)).toMatch(/is not inside/);
+  });
+
+  it("refuses the WOF copy's folder when it is a link to a folder elsewhere (judged on its real path too)", () => {
+    const { base, local, system, env } = runner();
+    const elsewhere = path.join(base, "elsewhere");
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, path.join(local, WOF_CHECK_FOLDER), "junction");
+    expect(scratchRemovalProblem(path.join(local, WOF_CHECK_FOLDER), env, system)).toMatch(/elsewhere is not inside/);
+  });
+});
+
+describe("wofFileProblems (the WOF control: every file a WOF reparse point)", () => {
+  const wofOutput = "Reparse Tag Value : 0x80000017\nTag value: Microsoft\n";
+
+  it("passes only when every file's fsutil query exited 0 with the WOF tag, and there is one", () => {
+    expect(wofFileProblems([{ file: "public\\wof-check.txt", status: 0, stdout: wofOutput }])).toEqual([]);
+    expect(wofFileProblems([])).toEqual(["no file to compress"]);
+  });
+
+  it("names each file that isn't one: not a reparse point (exit 1), or another tag", () => {
+    const problems = wofFileProblems([
+      { file: "a.js", status: 0, stdout: wofOutput },
+      { file: "b.js", status: 1, stdout: "Error:  The file or directory is not a reparse point.\n" },
+      { file: "c.js", status: 0, stdout: "Reparse Tag Value : 0x9000001a\n" },
+      { file: "d.js", status: null, stdout: "" },
+    ]);
+    expect(problems).toHaveLength(3);
+    expect(problems[0]).toMatch(/^b\.js: fsutil exited 1/);
+    expect(problems[1]).toMatch(/^c\.js: fsutil exited 0 without the WOF tag/);
+    expect(problems[2]).toMatch(/^d\.js: fsutil exited null/);
+  });
+});
+
+describe("fileSystemName (fsutil fsinfo volumeinfo)", () => {
+  it("reads the File System Name line, or null without one", () => {
+    const info = "Volume Name : Windows\r\nVolume Serial Number : 0x1234\r\nMax Component Length : 255\r\nFile System Name : NTFS\r\nIs ReadWrite\r\n";
+    expect(fileSystemName(info)).toBe("NTFS");
+    expect(fileSystemName("File System Name : ReFS\n")).toBe("ReFS");
+    expect(fileSystemName("Error:  Access is denied.\r\n")).toBeNull();
+  });
+});
+
+describe("spellcheckControlProblem (the in-app spellcheck check's control)", () => {
+  const began = JSON.stringify({ locale: "ko", events: [{ event: "spellcheck-dictionary-download-begin", language: "ko" }] });
+
+  it("is null when the control, under the same locale, began a dictionary download", () => {
+    expect(spellcheckControlProblem(began, "ko")).toBeNull();
+    expect(spellcheckControlProblem(JSON.stringify({ locale: "ko-KR", events: [{ event: "spellcheck-dictionary-download-begin" }] }), "ko")).toBeNull();
+  });
+
+  it("names what the control lacks: no result, not JSON, another locale, no download", () => {
+    expect(spellcheckControlProblem(null, "ko")).toMatch(/wrote no result/);
+    expect(spellcheckControlProblem("{", "ko")).toMatch(/isn't JSON/);
+    expect(spellcheckControlProblem("null", "ko")).toMatch(/locale is undefined/);
+    expect(spellcheckControlProblem(JSON.stringify({ locale: "en-US", events: JSON.parse(began).events }), "ko")).toMatch(/locale is en-US/);
+    expect(spellcheckControlProblem(JSON.stringify({ locale: "ko", events: [{ event: "spellcheck-dictionary-initialized" }] }), "ko")).toMatch(/no dictionary download/);
+    expect(spellcheckControlProblem(JSON.stringify({ locale: "ko" }), "ko")).toMatch(/no dictionary download/);
   });
 });
 
