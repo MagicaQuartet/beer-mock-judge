@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { classifyLicenceText, isLicenceFile, isNoticeFile, licenceAllowed, licenceOf, packageNameOf, productionClosure, renderNotices } from "./notices-lib";
-import { appLicence, collectNotices, NOTICES_HEADER, writeNotices } from "./third-party-notices";
+import { APP_LICENCE_NOTE, appLicence, collectNotices, NOTICES_HEADER, writeNotices } from "./third-party-notices";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 const REPO_LICENSE = readFileSync(path.join(REPO_ROOT, "LICENSE"), "utf8");
@@ -149,7 +149,14 @@ describe("collectNotices", () => {
     expect(count).toBe(collectNotices(input()).length);
     const text = readFileSync(out, "utf8");
     expect(text.startsWith(NOTICES_HEADER)).toBe(true);
-    expect(text).toContain(`맥주 모의 심사 / This app (beer-mock-judge@0.1.0)\nLicence: MIT\n\n--- LICENSE ---\n${REPO_LICENSE.trimEnd()}\n`);
+    expect(text).toContain(`맥주 모의 심사 / This app (beer-mock-judge)\nLicence: MIT\nNote: ${APP_LICENCE_NOTE}\n\n--- LICENSE ---\n${REPO_LICENSE.trimEnd()}\n`);
+    // MIT covers the code only: the BJCP's style numbers and names stay under its terms (README 라이선스).
+    expect(APP_LICENCE_NOTE).toBe(
+      "MIT 라이선스는 이 앱의 코드에만 적용됩니다. 앱이 쓰는 BJCP 2021 스타일의 번호와 이름은 BJCP(Beer Judge Certification Program)의 자료로 이 라이선스가 적용되지 않으며, BJCP가 정한 조건을 따릅니다. " +
+        "The MIT licence covers this app's code only. The BJCP 2021 style numbers and names the app uses are the BJCP's (Beer Judge Certification Program), are not covered by it, and stay under the BJCP's own terms.",
+    );
+    // No version: the root package.json's isn't the one the app's 정보 shows (desktop/package.json's).
+    expect(text).not.toMatch(/This app \(beer-mock-judge@/);
     // Before every third-party section, though "a@1.0.0" would sort first.
     expect(text.indexOf("Copyright (c) 2026 MagicaQuartet")).toBeLessThan(text.indexOf("a@1.0.0"));
     expect(NOTICES_HEADER).toContain("첫 항목은 맥주 모의 심사 자체의 라이선스");
