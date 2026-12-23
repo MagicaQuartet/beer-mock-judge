@@ -86,7 +86,7 @@ All user-generated text is rendered escaped (no raw HTML).
 
 When security-relevant test code moves to a new file (a shared fake or helper), add that file to the class's paths in the same PR, or an edit there alone gets the light tier and no security review.
 
-Keyword matching is a case-insensitive substring match on the diff, so keywords must be specific identifiers: check each with `grep -ril <kw> src` before adding it. That is why `login`, `session`, `signup`, `password`, `returnTo`, `redirect`, `BJCP`, `scoresheet` and `descriptor` are deliberately absent; the paths carry those areas. A `schema` diff touching `onDelete`/`SetNull`, `headUserId` or `inviteCode` also matches `auth` or `rooms`, so it gets security review.
+Keyword matching is a case-insensitive substring match on the diff, so keywords must be specific identifiers: check each with `grep -ril <kw> src` before adding it, and keep it only if it matches just the code it is meant to catch. That is why `login`, `session`, `signup`, `password`, `returnTo`, `redirect`, `BJCP`, `scoresheet` and `descriptor` are deliberately absent; the paths carry those areas. A `schema` diff touching `onDelete`/`SetNull`, `headUserId` or `inviteCode` also matches `auth` or `rooms`, so it gets security review.
 
 Baseline when no class matches: 2 code-reviewers, security 1, compliance per
 its mode below. Operational-docs globs (files that govern this loop and thus

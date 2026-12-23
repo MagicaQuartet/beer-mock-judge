@@ -4,7 +4,7 @@ Triggers: room, flight, participant, head judge, invite, `/join`, scoresheet, dr
 
 The rooms rules are design invariants from the #11 brief as amended by the human's erratum (https://github.com/MagicaQuartet/beer-mock-judge/issues/11#issuecomment-6258862845; where they disagree, the erratum wins), landed by #11–#14, #36, #43 and #47 and since verified against the code. An implementer may revisit a rule only with a stated reason, recorded in `../decisions.md`. Read this index, then every topic file whose row matches the change (by changed paths or by keywords in the diff).
 
-| Topic file | Covers | Read when the change touches |
+| File | Covers | Read when |
 |---|---|---|
 | `rooms/visibility.md` | room and entry statuses, no leave/kick/forced reveal, what each viewer sees by status (sheets, results, derived values, critiques), the polling route | a status, `getRoomView`, `src/lib/rooms/visibility.ts`, results or critique display, `RoomPoller` |
 | `rooms/authorization.md` | `findParticipant`/`requireParticipant`/`requireHead`, head on `headUserId`, re-resolved ids, the `/join`, `/history`, archive-page and home-list exceptions, the role-plus-status guard table, CLOSED/TERMINATED writes | any room or judging action, `src/lib/rooms/access.ts`, `lock.ts`, `history.ts`, `archive.ts`, `listMyRooms` |
